@@ -4,6 +4,8 @@ import path from "node:path";
 const MICRO_GATE = "3207467860";
 const DETECTION_KEY = "codex-micro-has-ever-been-detected";
 const MICRO_COMMAND_RUNNER_CALL_PATTERN = "!([A-Za-z_$][\\w$]*)\\([^)]{0,240}\\.command\\s*,\\s*[\"'`]codex_micro_hid[\"'`]\\)";
+const MICRO_WEBPACK_COMMAND_RUNNER_CALL_PATTERN = "([A-Za-z_$][\\w$]*)\\([^)]{0,240}\\.command\\s*,\\s*[\"']codex_micro_hid[\"']";
+const MICRO_WEBPACK_DEPENDENCY_PATTERN = "([A-Za-z_$][\\w$]*)=([A-Za-z_$][\\w$]*)\\([\"']([^\"']+)[\"']\\)";
 const DEVICE_STATE = {
   type: "codex-micro-device-state-changed",
   state: {
@@ -11,6 +13,10 @@ const DEVICE_STATE = {
     error: null,
     battery: { percentage: 100, isCharging: true }
   }
+};
+const WINDOW_OWNERSHIP = {
+  type: "codex-micro-window-ownership-changed",
+  isOwner: true
 };
 
 const ACTION_KEYS = {
@@ -121,6 +127,7 @@ export class CodexDesktopBridge {
       + "Start the application and its loopback CDP endpoint yourself."
     );
   }
+
   async snapshot() {
     await this.ensureConnected();
     try {
@@ -559,7 +566,7 @@ export class CodexDesktopBridge {
 
   async adjustReasoning(direction) {
     try {
-      const modern = await this.evaluate(`(() => [...document.querySelectorAll('[data-codex-intelligence-trigger="true"][data-selected-reasoning-effort]')].some((element) => {
+      const modern = await this.evaluate(`(() => [...document.querySelectorAll('[data-selected-reasoning-effort]')].some((element) => {
         const rect = element.getBoundingClientRect();
         const style = getComputedStyle(element);
         return rect.width > 0 && rect.height > 0
@@ -598,7 +605,7 @@ export class CodexDesktopBridge {
       let initial;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const trigger = await this.evaluate(`(() => {
-          const e = [...document.querySelectorAll('[data-codex-intelligence-trigger="true"]')]
+          const e = [...document.querySelectorAll('[data-selected-reasoning-effort]')]
             .find(element => { const r=element.getBoundingClientRect(); return r.width>0 && r.height>0; });
           if (!e) return null;
           const r = e.getBoundingClientRect();
@@ -1310,6 +1317,47 @@ export class CodexDesktopBridge {
           };
         } catch {}
       }
+      const webpackCacheKey = '__hermesControlWebpackRuntimeV1';
+      const cachedRuntime = globalThis[webpackCacheKey];
+      const webpackRuntimes = typeof cachedRuntime === 'function' && cachedRuntime.c
+        ? [cachedRuntime]
+        : [];
+      if (webpackRuntimes.length === 0) {
+        for (const url of urls) {
+          try {
+            const module = await import(url);
+            const runtime = module.__webpack_require__;
+            if (typeof runtime === 'function' && runtime.c) webpackRuntimes.push(runtime);
+          } catch {}
+        }
+      }
+      const uniqueRuntimes = [...new Set(webpackRuntimes)];
+      if (uniqueRuntimes.length === 1) {
+        globalThis[webpackCacheKey] = uniqueRuntimes[0];
+        const candidates = new Set();
+        for (const cached of Object.values(uniqueRuntimes[0].c ?? {})) {
+          const exported = cached?.exports;
+          if (!exported || (typeof exported !== 'object' && typeof exported !== 'function')) continue;
+          for (const candidate of Object.values(exported)) {
+            try {
+              if (candidate && typeof candidate === 'object'
+                && typeof candidate.dispatchHostMessage === 'function'
+                && candidate.handlers instanceof Map
+                && (candidate.handlers.get(message.type)?.size ?? 0) > 0) {
+                candidates.add(candidate);
+              }
+            } catch {}
+          }
+        }
+        if (candidates.size === 1) {
+          const bus = [...candidates][0];
+          bus.dispatchHostMessage(message);
+          return { ok: true, handlers: bus.handlers.get(message.type)?.size ?? 0, mechanism: 'webpack-runtime' };
+        }
+        if (candidates.size > 1) return { ok: false, reason: 'native-event-bus-ambiguous' };
+      } else if (uniqueRuntimes.length > 1) {
+        return { ok: false, reason: 'webpack-runtime-ambiguous' };
+      }
       return { ok: false, reason: 'native-event-bus-not-found' };
     })()`);
     if (!result?.ok) throw new Error("Codex Desktop native event bus is unavailable.");
@@ -1324,6 +1372,145 @@ export class CodexDesktopBridge {
         ...[...document.querySelectorAll('link[href], script[src]')].map((element) => element.href || element.src),
         ...performance.getEntriesByType('resource').map((entry) => entry.name)
       ])];
+      const webpackCacheKey = '__hermesControlWebpackRuntimeV1';
+      const cachedRuntime = globalThis[webpackCacheKey];
+      const webpackRuntimes = typeof cachedRuntime === 'function' && cachedRuntime.m && cachedRuntime.c
+        ? [cachedRuntime]
+        : [];
+      if (webpackRuntimes.length === 0) {
+        for (const url of urls.filter((value) => value.includes('/assets/') && value.endsWith('.js'))) {
+          try {
+            const module = await import(url);
+            const runtime = module.__webpack_require__;
+            if (typeof runtime === 'function' && runtime.m && runtime.c) webpackRuntimes.push(runtime);
+          } catch {}
+        }
+      }
+      const uniqueWebpackRuntimes = [...new Set(webpackRuntimes)];
+      if (uniqueWebpackRuntimes.length === 1) {
+        const runtime = uniqueWebpackRuntimes[0];
+        globalThis[webpackCacheKey] = runtime;
+        const layoutModules = Object.entries(runtime.m).filter(([, factory]) => {
+          const source = String(factory);
+          return source.includes('id:"FAST"')
+            && source.includes('id:"NEW"')
+            && source.includes('id:"CODEX"')
+            && source.includes('command:"composer.submit"');
+        });
+        if (layoutModules.length !== 1) {
+          throw new Error(layoutModules.length > 1
+            ? 'Codex Micro keycap registry is ambiguous.'
+            : 'Codex Micro keycap registry is unavailable.');
+        }
+        const layoutExports = runtime(layoutModules[0][0]);
+        const layouts = Object.values(layoutExports).filter((candidate) =>
+          Array.isArray(candidate)
+          && candidate.some((item) => item?.id === 'FAST')
+          && candidate.some((item) => item?.id === 'NEW')
+          && candidate.some((item) => item?.id === 'CODEX')
+        );
+        if (layouts.length !== 1) throw new Error('Codex Micro keycap registry changed.');
+        const keycaps = layouts[0].filter((item) => item?.id === keycapId);
+        if (keycaps.length !== 1) throw new Error('Codex Micro keycap is unavailable: ' + keycapId + '.');
+        const keycap = keycaps[0];
+        if (keycap.action?.type === 'command') {
+          const microModules = Object.entries(runtime.m).filter(([, factory]) => {
+            const source = String(factory);
+            return source.includes('codex-micro-hid-event')
+              && source.includes('codex-micro-device-state-changed')
+              && source.includes('codex_micro_hid');
+          });
+          if (microModules.length !== 1) {
+            throw new Error(microModules.length > 1
+              ? 'Codex Micro command bridge is ambiguous.'
+              : 'Codex Micro command bridge is unavailable.');
+          }
+          const source = String(microModules[0][1]);
+          const callers = [...new Set(
+            [...source.matchAll(new RegExp(${JSON.stringify(MICRO_WEBPACK_COMMAND_RUNNER_CALL_PATTERN)}, 'g'))]
+              .map((match) => match[1])
+          )];
+          const dependencies = [...source.matchAll(new RegExp(${JSON.stringify(MICRO_WEBPACK_DEPENDENCY_PATTERN)}, 'g'))]
+            .map((match) => ({ local: match[1], moduleId: match[3] }));
+          const candidates = [];
+          for (const caller of callers) {
+            const declarationAt = source.indexOf('function ' + caller + '(');
+            if (declarationAt < 0) continue;
+            const parametersAt = declarationAt + ('function ' + caller + '(').length;
+            const parametersEnd = source.indexOf(')', parametersAt);
+            if (parametersEnd < 0) continue;
+            const parameters = source.slice(parametersAt, parametersEnd).split(',').map((part) => part.trim());
+            if (parameters.length < 3 || !parameters[1] || !parameters[2]) continue;
+            const nextFunctionAt = source.indexOf('}function ', parametersEnd + 1);
+            const wrapperEnd = nextFunctionAt >= 0 && nextFunctionAt < parametersEnd + 1400
+              ? nextFunctionAt + 1
+              : parametersEnd + 1400;
+            const wrapper = [...source.slice(parametersEnd + 1, wrapperEnd)]
+              .filter((character) => character.charCodeAt(0) > 32)
+              .join('');
+            for (const dependency of dependencies) {
+              const prefix = '(0,' + dependency.local + '.';
+              const suffix = ')(' + parameters[1] + ',' + parameters[2] + ')';
+              let at = wrapper.indexOf(prefix);
+              let exportName = null;
+              while (at >= 0) {
+                const nameStart = at + prefix.length;
+                const nameEnd = wrapper.indexOf(suffix, nameStart);
+                if (nameEnd >= nameStart) {
+                  const candidate = wrapper.slice(nameStart, nameEnd);
+                  if (candidate && [...candidate].every((character, index) =>
+                    /[A-Za-z_$]/.test(character) || (index > 0 && /[0-9]/.test(character))
+                  )) {
+                    exportName = candidate;
+                    break;
+                  }
+                }
+                at = wrapper.indexOf(prefix, at + prefix.length);
+              }
+              if (!exportName) continue;
+              const exported = runtime(dependency.moduleId);
+              if (typeof exported?.[exportName] === 'function') candidates.push(exported[exportName]);
+            }
+          }
+          const unique = [...new Set(candidates)];
+          if (unique.length !== 1) {
+            throw new Error(unique.length > 1
+              ? 'Codex command runner is ambiguous.'
+              : 'Codex command runner is unavailable.');
+          }
+          if (!unique[0](keycap.action.command, 'codex_micro_hid')) {
+            throw new Error('This Codex command is not active in the current view.');
+          }
+          return { ok: true, action: keycap.action.type, mechanism: 'webpack-command-runner' };
+        }
+        const buses = new Set();
+        for (const cached of Object.values(runtime.c ?? {})) {
+          const exported = cached?.exports;
+          if (!exported || (typeof exported !== 'object' && typeof exported !== 'function')) continue;
+          for (const candidate of Object.values(exported)) {
+            try {
+              if (candidate && typeof candidate === 'object'
+                && typeof candidate.dispatchHostMessage === 'function'
+                && candidate.handlers instanceof Map
+                && (candidate.handlers.get('codex-micro-hid-event')?.size ?? 0) > 0) {
+                buses.add(candidate);
+              }
+            } catch {}
+          }
+        }
+        if (buses.size !== 1) {
+          throw new Error(buses.size > 1
+            ? 'Codex Desktop native event bus is ambiguous.'
+            : 'Codex Desktop native event bus is unavailable.');
+        }
+        const bus = [...buses][0];
+        bus.dispatchHostMessage({
+          type: 'codex-micro-hid-event',
+          event: { key: keycapId, act: 1, slot: null, threadKey: null }
+        });
+        return { ok: true, action: keycap.action?.type ?? 'unknown', mechanism: 'webpack-native-hid' };
+      }
+      if (uniqueWebpackRuntimes.length > 1) throw new Error('Codex webpack runtime is ambiguous.');
       const moduleUrl = (prefix) => urls.find((value) => value.includes('/assets/' + prefix));
       const layoutUrl = moduleUrl('codex-micro-layout-');
       const commandsUrl = moduleUrl('codex-micro-commands-');
@@ -1607,14 +1794,20 @@ export function buildRuntimeOverrideExpression() {
     const clients = [...new Set([statsig.firstInstance, ...Object.values(statsig.instances ?? {})].filter(Boolean))];
     if (clients.length === 0) return { ready: false, reason: 'statsig-client-unavailable' };
     for (const client of clients) {
-      if (client.overrideAdapter?.__hermesControlGate !== gateName) {
+      if (client.overrideAdapter?.__hermesControlGateVersion !== 4) {
         const original = client.overrideAdapter ?? {};
         client.overrideAdapter = new Proxy(original, {
           get(target, property) {
             if (property === '__hermesControlGate') return gateName;
+            if (property === '__hermesControlGateVersion') return 4;
             if (property === 'getGateOverride') {
               return (gate, user, options) => {
-                if (gate?.name === gateName) return { ...gate, value: true };
+                const name = typeof gate === 'string' ? gate : gate?.name;
+                if (name === gateName) {
+                  return typeof gate === 'object' && gate != null
+                    ? { ...gate, value: true }
+                    : { name, value: true };
+                }
                 const fallback = Reflect.get(target, property, target);
                 return typeof fallback === 'function' ? fallback.call(target, gate, user, options) : gate;
               };
@@ -1625,11 +1818,121 @@ export function buildRuntimeOverrideExpression() {
         });
       }
       client._memoCache = {};
+      client.$emt?.({ name: 'values_updated' });
     }
     const urls = [...new Set([
       ...[...document.querySelectorAll('link[href], script[src]')].map((element) => element.href || element.src),
       ...performance.getEntriesByType('resource').map((entry) => entry.name)
     ])].filter((url) => url.includes('/assets/') && url.endsWith('.js'));
+    const webpackCacheKey = '__hermesControlWebpackRuntimeV1';
+    const cachedRuntime = globalThis[webpackCacheKey];
+    const webpackRuntimes = typeof cachedRuntime === 'function'
+      && cachedRuntime.m && cachedRuntime.c && cachedRuntime.e
+      ? [cachedRuntime]
+      : [];
+    if (webpackRuntimes.length === 0) {
+      for (const url of urls) {
+        try {
+          const module = await import(url);
+          const runtime = module.__webpack_require__;
+          if (typeof runtime === 'function' && runtime.m && runtime.c && runtime.e) {
+            webpackRuntimes.push(runtime);
+          }
+        } catch {}
+      }
+    }
+    const uniqueWebpackRuntimes = [...new Set(webpackRuntimes)];
+    if (uniqueWebpackRuntimes.length > 1) {
+      return { ready: false, reason: 'micro-webpack-runtime-ambiguous' };
+    }
+    if (uniqueWebpackRuntimes.length === 1) {
+      const runtime = uniqueWebpackRuntimes[0];
+      globalThis[webpackCacheKey] = runtime;
+      const findMarkers = () => {
+        const entries = Object.entries(runtime.m ?? {});
+        const detection = entries.filter(([, factory]) =>
+          String(factory).includes(${JSON.stringify(DETECTION_KEY)})
+        );
+        const bridge = entries.filter(([, factory]) => {
+          const source = String(factory);
+          return source.includes('codex-micro-hid-event')
+            && source.includes('codex-micro-device-state-changed')
+            && source.includes('codex_micro_hid');
+        });
+        return { detection, bridge };
+      };
+      const findBus = () => {
+        const candidates = new Set();
+        for (const cached of Object.values(runtime.c ?? {})) {
+          const exported = cached?.exports;
+          if (!exported || (typeof exported !== 'object' && typeof exported !== 'function')) continue;
+          for (const candidate of Object.values(exported)) {
+            try {
+              if (candidate && typeof candidate === 'object'
+                && typeof candidate.dispatchHostMessage === 'function'
+                && candidate.handlers instanceof Map
+                && (candidate.handlers.get('codex-micro-device-state-changed')?.size ?? 0) > 0) {
+                candidates.add(candidate);
+              }
+            } catch {}
+          }
+        }
+        return [...candidates];
+      };
+      let markers = findMarkers();
+      let buses = findBus();
+      const deadline = Date.now() + 3000;
+      while ((markers.detection.length === 0 || markers.bridge.length === 0 || buses.length === 0)
+        && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        markers = findMarkers();
+        buses = findBus();
+      }
+      if (markers.detection.length !== 1) {
+        return { ready: false, reason: markers.detection.length > 1
+          ? 'micro-webpack-detection-module-ambiguous'
+          : 'micro-webpack-detection-module-unavailable' };
+      }
+      if (markers.bridge.length !== 1) {
+        return { ready: false, reason: markers.bridge.length > 1
+          ? 'micro-webpack-bridge-module-ambiguous'
+          : 'micro-webpack-bridge-module-unavailable' };
+      }
+      if (buses.length !== 1) {
+        return { ready: false, reason: buses.length > 1
+          ? 'micro-webpack-event-bus-ambiguous'
+          : 'micro-webpack-event-bus-unavailable' };
+      }
+      const bus = buses[0];
+      if ((bus.handlers.get('codex-micro-window-ownership-changed')?.size ?? 0) > 0) {
+        bus.dispatchHostMessage(${JSON.stringify(WINDOW_OWNERSHIP)});
+      }
+      bus.dispatchHostMessage(${JSON.stringify(DEVICE_STATE)});
+      let hidHandlers = 0;
+      let joystickHandlers = 0;
+      const handlerDeadline = Date.now() + 2000;
+      do {
+        hidHandlers = bus.handlers.get('codex-micro-hid-event')?.size ?? 0;
+        joystickHandlers = bus.handlers.get('codex-micro-joystick-event')?.size ?? 0;
+        if (hidHandlers > 0 && joystickHandlers > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      } while (Date.now() < handlerDeadline);
+      const enabled = clients.map((client) => Boolean(client.checkGate?.(gateName)));
+      const detected = hidHandlers > 0 && joystickHandlers > 0;
+      const ready = enabled.every(Boolean) && detected;
+      return {
+        ready,
+        reason: ready ? undefined : !enabled.every(Boolean)
+          ? 'micro-gate-unavailable'
+          : 'micro-hid-handlers-unavailable',
+        enabled,
+        detected,
+        nativeEventBus: true,
+        hidHandlers,
+        joystickHandlers,
+        mechanism: 'webpack-runtime'
+      };
+    }
     const persistedUrl = urls.find((url) => url.includes('/assets/persisted-signal-'));
     let detected = null;
     if (persistedUrl) {
@@ -1715,7 +2018,6 @@ export function buildRuntimeOverrideExpression() {
       persistence[contract.setter](${JSON.stringify(DETECTION_KEY)}, true);
       detected = persistence[contract.getter](${JSON.stringify(DETECTION_KEY)}, false) === true;
     }
-    for (const client of clients) client.$emt?.({ name: 'values_updated' });
     const likely = urls.filter((url) => /(?:vscode-api|codex-micro|app-initial|app-shared|artifact-tab-content)/.test(url)).slice(0, 120);
     let bus = null;
     for (const url of likely) {
@@ -1732,6 +2034,9 @@ export function buildRuntimeOverrideExpression() {
     }
     if (bus) {
       const dispatch = bus.dispatchHostMessage ?? bus.dispatchMessage;
+      if ((bus.handlers.get('codex-micro-window-ownership-changed')?.size ?? 0) > 0) {
+        dispatch.call(bus, ${JSON.stringify(WINDOW_OWNERSHIP)});
+      }
       dispatch.call(bus, ${JSON.stringify(DEVICE_STATE)});
     }
     const hidHandlers = bus?.handlers instanceof Map ? (bus.handlers.get('codex-micro-hid-event')?.size ?? 0) : 0;
