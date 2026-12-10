@@ -22,9 +22,11 @@ test("experimental Desktop guide uses package activation without terminating Cod
 });
 
 test("experimental Desktop documentation records current fixtures without claiming stable support", () => {
-  assert.match(guide, /26\.1016\.6573\.0/);
+  assert.match(guide, /26\.1103\.4239\.0/);
+  assert.match(guide, /26\.1023/);
+  assert.match(guide, /numeric\s+webpack runtime/i);
   assert.match(guide, /replacement STOP\s+control/);
-  assert.match(guide, /tested snapshot, not a compatibility guarantee/i);
-  assert.match(compatibility, /26\.1016\.6573\.0/);
-  assert.match(compatibility, /physical E2E is still required after every update/i);
+  assert.match(guide, /tested snapshot,\s+not a compatibility guarantee/i);
+  assert.match(compatibility, /26\.1103\.4239\.0/);
+  assert.match(compatibility, /Retest after every update/i);
 });
