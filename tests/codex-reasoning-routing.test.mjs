@@ -87,7 +87,7 @@ test("modern slider validates model and always closes after success or failure",
   let closed = 0;
   bridge.readReasoningTriggerState = async () => ({ value: "high", model: "Luna" });
   bridge.evaluate = async (expression) => {
-    if (expression.includes("data-codex-intelligence-trigger")) return { open: true, x: 1, y: 1 };
+    if (expression.includes("data-selected-reasoning-effort")) return { open: true, x: 1, y: 1 };
     if (expression.includes("document.activeElement")) return true;
     return null;
   };

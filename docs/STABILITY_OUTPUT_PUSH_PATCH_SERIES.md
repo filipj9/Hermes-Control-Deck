@@ -14,6 +14,13 @@ This guide describes the ordered update built on public commit `80eb366aec24f829
 
 Apply or revert the commits in this order. The first four commits improve the supported Hermes and Codex CLI experience. Commit 5 affects only the disabled-by-default Desktop experiment.
 
+Later optional Desktop follow-ups are documented separately:
+
+- `PATCH_06_CODEX_26_928_FOLLOWUP.md` records the ESM compatibility follow-up.
+- `PATCH_07_CODEX_26_1103_WEBPACK.md` records the numeric webpack runtime follow-up.
+
+They do not change the supported CLI-first default.
+
 ## New installation
 
 If this is your first Hermes Control installation, start with

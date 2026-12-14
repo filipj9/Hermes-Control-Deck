@@ -36,7 +36,8 @@ function harness({
   splitFactoryCurrent = false,
   splitFactoryLatest = false,
   splitFactoryNext = false,
-  inlineFactoryCurrent = false
+  inlineFactoryCurrent = false,
+  inlineFactoryLatest = false
 } = {}) {
   const assets = bundled ? [appUrl, sharedUrl] : [persistedUrl, oldBusUrl];
   const persisted = new Map();
@@ -60,7 +61,17 @@ function harness({
     handlers,
     dispatchHostMessage(message) { events.push(message); }
   };
-  const appSource = inlineFactoryCurrent
+  const appSource = inlineFactoryLatest
+    ? [
+        "function lv(e,t,n){",
+        "  let r=tv(e,t);",
+        "  n?.publishDelayMs==null?nv(e,c):Agt(e,c,n.publishDelayMs);",
+        "  return r;",
+        "}",
+        "var uls;function fls(){uls=lv(`codex-micro-has-ever-been-detected`,!1)}",
+        missingExports ? "export{lv as btr}" : "export{nv as Utr,tv as Ntr,lv as btr}"
+      ].join("")
+    : inlineFactoryCurrent
     ? [
         "function Lg(e,t,n){",
         "  let r=Dg(e,t);",
@@ -145,7 +156,9 @@ function harness({
       npn(key, value) { persisted.set(key, value); },
       Qfn(key, fallback) { return persisted.get(key) ?? fallback; },
       BLr(key, value) { persisted.set(key, value); },
-      ILr(key, fallback) { return persisted.get(key) ?? fallback; }
+      ILr(key, fallback) { return persisted.get(key) ?? fallback; },
+      Utr(key, value) { persisted.set(key, value); },
+      Ntr(key, fallback) { return persisted.get(key) ?? fallback; }
     }],
     [sharedUrl, {
       _O: bus,
@@ -271,6 +284,18 @@ test("26.1016 inline persistence factory resolves from app-initial", async () =>
   assert.equal(lab.sourceReads(), 1);
 });
 
+test("26.1023 inline persistence aliases resolve from app-initial", async () => {
+  const lab = harness({ inlineFactoryLatest: true });
+  const result = await lab.run();
+
+  assert.equal(result.ready, true);
+  assert.equal(result.detected, true);
+  assert.equal(result.nativeEventBus, true);
+  assert.equal(result.hidHandlers, 1);
+  assert.equal(lab.persisted.get(detectionKey), true);
+  assert.equal(lab.sourceReads(), 1);
+});
+
 test("older separate persisted signal and event-bus assets still work", async () => {
   const lab = harness({ bundled: false });
   const result = await lab.run();
@@ -317,7 +342,7 @@ test("reasoning retries only the initial slider opening before sending one key",
   const keys = [];
   bridge.readReasoningTriggerState = async () => ({ value: "high", model: "Luna" });
   bridge.evaluate = async (expression) => {
-    if (expression.includes("data-codex-intelligence-trigger")) {
+    if (expression.includes("data-selected-reasoning-effort")) {
       triggerReads += 1;
       return { open: false, x: 10, y: 20 };
     }
@@ -622,5 +647,20 @@ test("26.1016 command runner follows en to the imported Ee dispatcher", async ()
       'let voice=Ee(command,"codex_micro_hid");'
     ].join(""),
     initialExports: ["n4n"]
+  });
+});
+
+test("26.1023 command runner follows en to the imported xe dispatcher", async () => {
+  await verifyRecentCommandRunner({
+    version: "26.1023",
+    bridgeSource: [
+      'import{n as e}from"./rolldown-runtime-26.1023.js";',
+      'import{Zhn as xe}from"./app-initial-26.1023.js";',
+      'import{n as K}from"./codex-micro-commands-26.1023.js";',
+      'function en(e,t,r){return K(t)?.requiredAccess!=null&&!e.get(flag)?!1:xe(t,r)}',
+      'if(c?.type==="command"){!en(r,c.command,"codex_micro_hid")&&warn()}',
+      'let voice=xe(command,"codex_micro_hid");'
+    ].join(""),
+    initialExports: ["Zhn"]
   });
 });

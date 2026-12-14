@@ -7,12 +7,17 @@ protections do not make the renderer contract stable; repeat physical E2E
 checks after every Codex Desktop update. See
 `CODEX_UPDATE_HARDENING.md` and `PATCH_05_EXPERIMENTAL_DESKTOP.md`.
 
-The current compatibility follow-up reflects contracts observed through Codex
-Desktop MSIX `26.1016.6573.0` (app version `26.1016.51333`). It uses the
-registered `CODEX` / `composer.submit` command path, supports both split
-`app-initial` / `app-shared` and inline Micro persistence layouts, and keeps
-fixture coverage for the 26.930, 26.1007, and 26.1016 command dispatchers.
-Treat this as a tested snapshot, not a compatibility guarantee.
+The current compatibility follow-up reflects full guarded checks through Codex
+Desktop MSIX `26.1103.4239.0` (app version `26.1103.32239`). It uses the
+registered `CODEX` / `composer.submit` command path, supports split
+`app-initial` / `app-shared`, inline Micro persistence, and the later numeric
+webpack runtime, and keeps synthetic fixture coverage for the 26.930, 26.1007,
+26.1016, 26.1023, and 26.1103 renderer shapes. Treat this as a tested snapshot,
+not a compatibility guarantee.
+
+Later Store packages may place renderer files in a separate `webview.asar`.
+Read-only marker discovery in such a package is useful diagnosis, but does not
+replace a guarded physical session, prompt, STOP, approval, and reasoning test.
 
 Background lifecycle correlation also reads the requested thread instead of
 assuming that the newest session is the controlled one. This preserves RUN,
@@ -184,6 +189,12 @@ add-on can observe the visible task state, list visible sessions, submit a
 prompt, stop the visible run, resolve the visible approval, and adjust reasoning
 effort. All operations are best-effort and verify observable state before
 reporting success.
+
+Newer renderer builds can expose numeric webpack/Rspack chunks instead of the
+older named ESM assets. The bridge discovers one runtime, one Micro detection
+module, one command bridge, and one native event bus by stable functional
+markers. Missing or ambiguous contracts fail closed; numeric and minified
+module IDs are never hard-coded.
 
 The agent lane displays the observed model and reasoning as read-only text. It
 does not provide a model-selection action. RUN and targeted PROMPT wait for the

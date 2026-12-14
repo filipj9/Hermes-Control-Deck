@@ -15,9 +15,10 @@ Codex Desktop renderer work to the disabled-by-default experimental add-on.
 - Experimental Desktop RUN resolves the registered `CODEX` keycap to
   `composer.submit`, verifies one visible composer, rejects unknown keycaps and
   rejects ambiguous command runners.
-- The Micro compatibility probe handles current split `app-initial` and
-  `app-shared` persistence exports, requires the exact HID event handler, and
-  follows one guarded local command wrapper to its imported dispatcher.
+- The Micro compatibility probe handles split `app-initial` / `app-shared`,
+  inline persistence, and numeric webpack runtime layouts, requires the exact
+  HID and joystick handlers, and follows one guarded command wrapper to its
+  imported dispatcher.
 - Terminal observer state cannot be revived by late output from an older turn.
 - Background session polling reads the requested thread and keeps STOP, denied
   approvals, and terminal results authoritative when another conversation is
@@ -62,3 +63,18 @@ native event bus in `app-shared`, and mapped the `CODEX` keycap to
 This is compatibility evidence, not a stable API promise. The add-on remains
 off by default, never launches Codex Desktop, and still requires the physical
 checks above after every application update.
+
+## Codex 26.1023 and 26.1103 evidence
+
+Synthetic fixtures record the inline persistence aliases and command wrapper
+observed in 26.1023. Codex 26.1103 moved the renderer from named ESM assets to
+numeric webpack chunks. The compatibility path therefore discovers exactly
+one webpack runtime and identifies Micro modules, the native event bus, and
+the composer dispatcher by stable behavior markers. It caches the verified
+runtime only until renderer reload and fails closed on every missing or
+ambiguous contract.
+
+The guarded 26.1103 validation covered repeated Micro readiness, model and
+reasoning, PROMPT, RUN, fast STOP, approval deny/allow, session controls, the
+physical Deck, and a narrow mobile viewport. Future versions still require the
+same physical gate; package or marker inspection alone is insufficient.

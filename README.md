@@ -441,6 +441,7 @@ See [SECURITY.md](SECURITY.md) and [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 - [docs/CLEAN_MACHINE_TEST.md](docs/CLEAN_MACHINE_TEST.md) - clean-machine test plan;
 - [docs/PATCH_04_WEB_PUSH.md](docs/PATCH_04_WEB_PUSH.md) - secure opt-in Web Push setup and verification;
 - [docs/PATCH_06_CODEX_26_928_FOLLOWUP.md](docs/PATCH_06_CODEX_26_928_FOLLOWUP.md) - bounded Hermes health and the isolated Codex 26.928 Desktop follow-up;
+- [docs/PATCH_07_CODEX_26_1103_WEBPACK.md](docs/PATCH_07_CODEX_26_1103_WEBPACK.md) - fail-closed numeric webpack/Micro compatibility through the guarded 26.1103 snapshot;
 - [docs/STABILITY_OUTPUT_PUSH_PATCH_SERIES.md](docs/STABILITY_OUTPUT_PUSH_PATCH_SERIES.md) - ordered installation, verification and rollback guide for the stability update;
 - [docs/CODEX_UPDATE_HARDENING.md](docs/CODEX_UPDATE_HARDENING.md) - current Codex update, security and experimental Desktop hardening;
 - [docs/HERMES_GATEWAY_TUI.md](docs/HERMES_GATEWAY_TUI.md) - optional Gateway/TUI and approval bridge;
