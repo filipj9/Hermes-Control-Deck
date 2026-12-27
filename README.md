@@ -71,7 +71,7 @@ after explicit opt-in; CLI-first behavior remains the default. See
 
 ## Status
 
-This repository is an alpha release candidate: **v0.1.0-alpha**.
+**v0.2.0-alpha.1** is a pre-release. Codex CLI remains the default. The optional Windows Desktop integration is experimental.
 
 [PUBLIC_RELEASE_AUDIT.md](PUBLIC_RELEASE_AUDIT.md) records an earlier staging
 run. For this checkout, follow the verification steps below and check each
