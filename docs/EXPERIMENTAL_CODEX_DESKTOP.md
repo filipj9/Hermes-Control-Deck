@@ -102,23 +102,28 @@ Open Codex Desktop normally and sign in once, then exit it completely,
 including its tray icon. CDP launch flags are only reliable when no existing
 Codex Desktop process is re-used.
 
-Run this in a regular PowerShell window. It resolves the Microsoft Store/MSIX
+Run this in a fresh Windows PowerShell window. Use the same window for both steps. It resolves the Microsoft Store/MSIX
 application identity and uses packaged activation so the process keeps its
 identity. It never terminates the application automatically:
 
 ```powershell
-if (Get-Process ChatGPT -ErrorAction SilentlyContinue) {
-  throw "Exit Codex Desktop completely, including its tray icon, then retry."
-}
-
 $package = Get-AppxPackage -Name "OpenAI.Codex" -ErrorAction Stop |
   Sort-Object Version -Descending |
   Select-Object -First 1
+if (-not $package) { throw "Install the Codex Desktop MSIX package first." }
 [xml]$manifest = Get-Content -LiteralPath (Join-Path $package.InstallLocation "AppxManifest.xml") -Raw
 $ns = [Xml.XmlNamespaceManager]::new($manifest.NameTable)
 $ns.AddNamespace("m", $manifest.DocumentElement.NamespaceURI)
 $app = $manifest.SelectSingleNode('/m:Package/m:Applications/m:Application[@Id="App"]', $ns)
 if (-not $app) { throw "Codex Desktop AppUserModelId was not found." }
+$exeName = [IO.Path]::GetFileNameWithoutExtension($app.Executable)
+if (-not $exeName) { throw "Missing application executable." }
+$active = Get-Process -Name $exeName -ErrorAction SilentlyContinue | Where-Object {
+  -not $_.Path -or $_.Path.StartsWith(($package.InstallLocation + "\"), [StringComparison]::OrdinalIgnoreCase)
+}
+if ($active) { throw "Exit Codex Desktop completely, including its tray icon, then retry." }
+$listeners = Get-NetTCPConnection -State Listen -ErrorAction Stop
+if ($listeners | Where-Object LocalPort -eq 4248) { throw "Port 4248 is in use. Leave the existing service alone." }
 $appUserModelId = "$($package.PackageFamilyName)!$($app.Id)"
 
 Add-Type -TypeDefinition @'
@@ -146,11 +151,11 @@ public static class CodexPackageActivation {
 }
 '@
 
-$pid = [CodexPackageActivation]::Start(
+$codexProcessId = [CodexPackageActivation]::Start(
   $appUserModelId,
   "--remote-debugging-address=127.0.0.1 --remote-debugging-port=4248"
 )
-Write-Host "Codex Desktop package activation PID: $pid"
+Write-Host "Codex Desktop package activation PID: $codexProcessId"
 ```
 
 The command only starts the new CDP-enabled process after confirming that the
@@ -159,10 +164,21 @@ old process is gone.
 Verify that CDP is available only on loopback:
 
 ```powershell
+$listeners = @(Get-NetTCPConnection -State Listen -LocalPort 4248 -ErrorAction Stop)
+if (-not $listeners.Count) { throw "Wait for Codex Desktop to finish starting." }
+foreach ($listener in $listeners) {
+  $owner = Get-Process -Id $listener.OwningProcess -ErrorAction Stop
+  if ($listener.LocalAddress -ne "127.0.0.1" -or -not $owner.Path -or
+      -not $owner.Path.StartsWith(($package.InstallLocation + "\"), [StringComparison]::OrdinalIgnoreCase)) {
+    throw "Unexpected listener. Do not connect."
+  }
+}
 $targets = Invoke-RestMethod -Uri "http://127.0.0.1:4248/json/list" -TimeoutSec 3
-$targets |
-  Where-Object { $_.type -eq "page" -and $_.url -like "app://*" } |
-  Select-Object title, url, webSocketDebuggerUrl
+$pages = @($targets | Where-Object {
+  $_.type -eq "page" -and $_.url -like "app://*" -and $_.webSocketDebuggerUrl
+})
+if (-not $pages.Count) { throw "No Codex renderer found." }
+Write-Host "Codex loopback renderer found. Check Micro in the panel next."
 ```
 
 At least one `app://` page with a `webSocketDebuggerUrl` must be returned. Do
@@ -183,14 +199,14 @@ CODEX_EXPERIMENTAL_DESKTOP_STATE_FILE=
 
 Restart Hermes Control after changing the flag. Check `/healthz` and
 `/api/runtimes`; the Codex runtime should report `surface: desktop`,
-`experimental: true`, and a connected Desktop surface. If it does not, disable
+`experimental: true`, and a connected Desktop surface with Micro ready. Run `npm run audit` from the repository root to verify the configured runtimes. If the check fails, disable
 the flag and return to CLI mode.
 
 The complete startup order is:
 
 1. Fully exit any existing Codex Desktop process.
 2. Start Codex Desktop with the loopback CDP PowerShell command above.
-3. Confirm `http://127.0.0.1:4248/json/list` returns an `app://` target.
+3. Use the second block above to confirm the listener address, owner and renderer.
 4. Set the experimental environment values in the local `.env`.
 5. Start Hermes Control with `npm start`.
 6. Sign in to the PWA and confirm the Codex runtime reports the Desktop surface.
