@@ -892,6 +892,7 @@ function approvalFromBridgeEvent(event) {
 function toDomainApproval(approval) {
   return {
     id: approval.id,
+    taskId: approval.taskId ? "hermes:bridge:" + approval.taskId : undefined,
     source: "hermes",
     conversationId: approval.sessionId ? `hermes:${approval.sessionId}` : undefined,
     title: approval.command || "Hermes gateway approval",

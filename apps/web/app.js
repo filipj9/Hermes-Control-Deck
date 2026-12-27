@@ -392,7 +392,44 @@ function premiumControlIcon(slot) {
   return icons[slot] || '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" fill="none"/></svg>';
 }
 
+function awaitingGatewayAck(approval) {
+  return approval?.metadata?.bridgeStatus === "decision_queued"
+    || ["queued","claimed"].includes(approval?.metadata?.decisionStatus);
+}
+
+function renderTarget() {
+  const button = document.getElementById("deckScreen");
+  if (!button) return;
+  const source = state.activeRuntime;
+  const id = selectedConversationIdFor(source);
+  const target = state.conversations.find(item => item.source === source && item.id === id);
+  const title = target?.title || (id ? "Verify session" : (source === "codex" && state.codexNewTaskPending ? "New chat" : "Choose session"));
+  const approval = selectedPendingApprovalFor(source);
+  const queued = awaitingGatewayAck(approval);
+  const task = state.tasks.find(item => item.source === source && item.conversationId === id
+    && ["running","waiting_approval","queued"].includes(item.status));
+  button.querySelector("#screenSource").textContent = source === "codex" ? "Codex / " + state.codexSurfaceMode : "Hermes";
+  button.querySelector("#screenTarget").textContent = title;
+  button.querySelector("#screenSignal").textContent = queued ? "QUEUED" : approval ? "REVIEW" : task ? "ACTIVE" : id ? "SELECTED" : "SESSIONS";
+  button.onclick = () => document.querySelector('#premiumShell [data-inspector="sessions"]')?.click();
+  const card = document.getElementById("approvalCard");
+  card.hidden = !approval;
+  if (approval) {
+    if (card.dataset.request !== approval.id) card.open = false;
+    card.dataset.request = approval.id;
+    card.querySelector("span").textContent = queued ? "Waiting for Hermes ACK" : approval.title || "Review request";
+    card.querySelector("p").textContent = approval.body || approval.metadata?.command || title;
+    card.querySelector("small").textContent = queued ? "Delivery pending. No further action needed."
+      : source === "codex" ? "ALLOW or OK once · DENY or NO to reject"
+      : "ALLOW once · OK for this session · DENY or NO to reject";
+  }
+  for (const key of el.hardwareDeck.querySelectorAll('[data-action="approve"],[data-action="reject"]')) {
+    if (!key.classList.contains("is-working")) key.disabled = queued || Boolean(state.sendingDecision);
+  }
+}
+
 function renderPremiumAgentConsole() {
+  renderTarget();
   const lanes = ["codex", "hermes"].map((source) => {
     const signal = agentSignal(source);
     const active = source === state.activeRuntime;
@@ -1057,6 +1094,7 @@ async function performSectionRefresh(section, options = {}) {
     persistCache("approvals", state.approvals);
     pushErrors(data.errors);
     renderApprovals();
+    renderTarget();
   }
 
   if (section === "events") {
@@ -1124,6 +1162,11 @@ async function runAction(action, button) {
     flashButton(button, "is-failed");
     return false;
   }
+  if (deciding) {
+    if (state.sendingDecision || awaitingGatewayAck(approval)) return false;
+    if (source === "hermes" && approvalScopeForButton(action, button) === "session"
+      && !window.confirm("Allow this Hermes session?\n" + approval.title)) return false;
+  }
   const actionKey = `${source}:${action}`;
   if (Number(state.actionLocks[actionKey] || 0) > Date.now()) return false;
   state.actionLocks[actionKey] = Date.now() + 600;
@@ -1141,6 +1184,7 @@ async function runAction(action, button) {
     approvalDecision: approvalDecisionForButton(action, button)
   };
 
+  if (deciding) state.sendingDecision = approval.id;
   if (action !== "sessions") {
     setRuntimeSignal(source, signalStatusForAction(action), signalLabelForAction(action), signalDetailForAction(action), { unread: false });
     setRuntimeActivity(source, "working");
@@ -1162,7 +1206,18 @@ async function runAction(action, button) {
             // Optional local preference.
           }
         }
+        const queued = deciding && data.result?.metadata?.transport === "gateway_bridge" && awaitingGatewayAck(data.result);
+        if (queued) {
+          approval.metadata = { ...approval.metadata, bridgeStatus:"decision_queued" };
+          renderTarget();
+        }
         await afterAction(action);
+        if (queued) {
+          if (awaitingGatewayAck(selectedPendingApprovalFor(source))) {
+            setRuntimeSignal(source, "input", "WAITING", "Waiting for Hermes ACK", {unread:true});
+          }
+          return true;
+        }
         if (action === "sessions") return true;
         if (keepsRuntimeWorking(action, source, payload) && !data.result?.metadata?.noop) {
           setRuntimeSignal(source, "thinking", signalLabelForAction(action), signalDetailForAction(action), { unread: false });
@@ -1180,11 +1235,27 @@ async function runAction(action, button) {
       setLed("error", "ERR");
       return false;
     }
+  }).finally(() => {
+    if (deciding) {
+      state.sendingDecision = undefined;
+      renderTarget();
+    }
   });
 }
 
 function selectedPendingApprovalFor(source) {
-  const pending = state.approvals.filter((approval) => approval.source === source && approval.status === "pending");
+  const pending = state.approvals.filter((approval) => {
+    if (approval.source !== source || approval.status !== "pending") return false;
+    if (approval.metadata?.transport !== "gateway_bridge") return true;
+    const taskId = approval.taskId || (approval.metadata.taskId && "hermes:bridge:" + approval.metadata.taskId);
+    if (!taskId) return true;
+    const task = state.tasks.find(item => item.source === source && item.id === taskId);
+    const requested = Date.parse(approval.requestedAt || "") || 0;
+    if (task && ["completed","failed","cancelled","blocked"].includes(task.status)
+      && Date.parse(task.updatedAt || "") >= requested) return false;
+    return !state.streams.some(item => item.source === source && item.taskId === taskId
+      && ["done","error"].includes(item.status) && Number(item.lastAt) >= requested);
+  });
   const conversationId = selectedConversationIdFor(source);
   if (!conversationId) return pending.length === 1 && !pending[0].conversationId ? pending[0] : undefined;
   const matching = pending.filter((approval) => approval.conversationId === conversationId);
@@ -1395,7 +1466,7 @@ async function afterAction(action) {
     focusSection("agents", state.activeRuntime);
     sections.add("agents");
   }
-  if (["sessions", "send", "new-task"].includes(action)) {
+  if (["sessions", "send", "new-task", "approve", "reject"].includes(action)) {
     focusSection("sessions", state.activeRuntime);
     sections.add("sessions");
   }
@@ -1760,6 +1831,7 @@ function renderSessions() {
   const conversations = state.conversations.filter((conversation) => conversation.source === source);
   const activeId = selectedConversationIdFor(source);
   if (source === state.activeRuntime && !state.selectedConversationId && activeId) state.selectedConversationId = activeId;
+  renderTarget();
   el.sessionsList.innerHTML = conversations.map((conversation) => `
     <button class="row session-row${conversation.id === activeId ? " is-selected" : ""}" type="button"
       data-conversation-id="${escapeHtml(conversation.id)}"
@@ -3195,7 +3267,11 @@ function revealStreamWhenUseful(stream, event) {
 }
 
 function streamDisplayText(stream) {
-  if (stream.status === "waiting") return "APPROVAL REQUIRED - TAP ALLOW OR DENY";
+  if (stream.status === "waiting") {
+    const queued = state.approvals.some(a => a.source === stream.source && a.status === "pending"
+      && a.taskId && a.taskId === stream.taskId && awaitingGatewayAck(a));
+    return queued ? "WAITING FOR HERMES ACK" : "APPROVAL REQUIRED - TAP ALLOW OR DENY";
+  }
   if (stream.status === "cancelled") return "Task cancelled.";
   if (stream.error) return stream.error;
   if (stream.text) return stream.text;

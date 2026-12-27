@@ -500,6 +500,12 @@ export class HermesRuntimeAdapter {
   async decideApproval(input) {
     const bridgeApproval = this.resolveBridgeApproval(input);
     if (bridgeApproval && ["pending", "decision_queued"].includes(bridgeApproval.status)) {
+      if (bridgeApproval.status === "decision_queued") {
+        throw Object.assign(new Error("A decision is already awaiting acknowledgement."), {statusCode:409});
+      }
+      if (input.taskId && input.taskId !== "hermes:bridge:" + bridgeApproval.taskId) {
+        throw Object.assign(new Error("The requested task changed."), {statusCode:409});
+      }
       const sessionApproval = input.approvalScope === "session"
         || String(input.approvalDecision || "").toLowerCase() === "acceptforsession";
       const choice = input.decision === "approve" ? (sessionApproval ? "session" : "once") : "deny";
@@ -522,6 +528,7 @@ export class HermesRuntimeAdapter {
       });
       return {
         id: bridgeApproval.id,
+        taskId: bridgeApproval.taskId ? "hermes:bridge:" + bridgeApproval.taskId : undefined,
         source: this.source,
         title: bridgeApproval.command || "Hermes gateway approval",
         body: bridgeApproval.question || "",
@@ -610,8 +617,16 @@ export class HermesRuntimeAdapter {
     if (!receiver) return undefined;
 
     const explicitId = String(input.approvalId || "").trim();
-    const explicit = explicitId ? receiver.getApproval?.(explicitId) : undefined;
-    if (explicit && ["pending", "decision_queued"].includes(explicit.status)) return explicit;
+    if (explicitId) {
+      const explicit = receiver.getApproval?.(explicitId);
+      if (!explicit) return undefined;
+      const selected = normalizeHermesConversationId(input.conversationId);
+      if (!["pending","decision_queued"].includes(explicit.status)
+        || (selected && !bridgeApprovalMatchesConversation(explicit, selected))) {
+        throw Object.assign(new Error("Approval is no longer pending for this session."), {statusCode:409});
+      }
+      return explicit;
+    }
 
     const pending = receiver.listApprovals?.() || [];
     if (!pending.length) return undefined;
@@ -628,12 +643,6 @@ export class HermesRuntimeAdapter {
       error.statusCode = 409;
       error.code = "approval_selection_ambiguous";
       throw error;
-    }
-    if (pending.length === 1) {
-      return receiver.getApproval?.(pending[0].id) || pending[0];
-    }
-    if (explicitId && pending.some((approval) => approval.id === explicitId)) {
-      return receiver.getApproval?.(explicitId) || pending.find((approval) => approval.id === explicitId);
     }
     return undefined;
   }
@@ -782,7 +791,8 @@ export class HermesRuntimeAdapter {
     if (action === "approve" || action === "reject") {
       return this.decideApproval({
         source: this.source,
-        approvalId: payload.approvalId || `hermes:approval:${Date.now()}`,
+        approvalId: payload.approvalId,
+        taskId: payload.taskId,
         decision: action === "approve" ? "approve" : "reject",
         approvalDecision: payload.approvalDecision,
         approvalScope: payload.approvalScope,
