@@ -14,7 +14,7 @@ function fixture() {
   const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), "hermes-control-observer-"));
   const sessions = path.join(codexHome, "sessions", "2026", "08", "02");
   fs.mkdirSync(sessions, { recursive: true });
-  const threadId = "019f905e-b6ee-7822-8f49-ff1132188056";
+  const threadId = "20000000-0000-4000-8000-000000000003";
   const filePath = path.join(sessions, `rollout-2026-08-02T00-00-00-${threadId}.jsonl`);
   writeEvent(filePath, { type: "session_meta", payload: { thread_source: "user" } });
   writeEvent(filePath, { type: "turn_context", payload: { turn_id: "turn-1" } });
@@ -57,8 +57,8 @@ test("reads a terminal background thread even when another session is newer", (t
   t.after(() => fs.rmSync(codexHome, { recursive: true, force: true }));
   const sessions = path.join(codexHome, "sessions", "2026", "10", "01");
   fs.mkdirSync(sessions, { recursive: true });
-  const targetThread = "01a06ead-6a87-73f2-8230-8b0393c1877c";
-  const newerThread = "01a06ea1-1d46-7e53-9858-9ea48ed5a0a1";
+  const targetThread = "20000000-0000-4000-8000-000000000004";
+  const newerThread = "20000000-0000-4000-8000-000000000005";
   const targetFile = path.join(sessions, `rollout-target-${targetThread}.jsonl`);
   const newerFile = path.join(sessions, `rollout-newer-${newerThread}.jsonl`);
   writeEvent(targetFile, { type: "session_meta", payload: { thread_source: "user" } });
@@ -172,8 +172,8 @@ test("finds an approval in a background session while another session is newer",
   t.after(() => fs.rmSync(codexHome, { recursive: true, force: true }));
   const sessions = path.join(codexHome, "sessions", "2026", "08", "02");
   fs.mkdirSync(sessions, { recursive: true });
-  const backgroundId = "019fc04a-a096-7631-a64a-ded0a9c01f70";
-  const foregroundId = "019f905e-b6ee-7822-8f49-ff1132188056";
+  const backgroundId = "20000000-0000-4000-8000-000000000006";
+  const foregroundId = "20000000-0000-4000-8000-000000000003";
   const background = path.join(sessions, `rollout-background-${backgroundId}.jsonl`);
   const foreground = path.join(sessions, `rollout-foreground-${foregroundId}.jsonl`);
 
@@ -256,4 +256,39 @@ test("turn_aborted cancels the observed turn and late tool output cannot reactiv
   assert.equal(snapshot.turnId, "turn-2");
   assert.equal(snapshot.working, true);
   assert.equal(snapshot.terminalStatus, undefined);
+});
+
+
+test("26.1218 detects unquoted permission keys for a background thread and clears only a matching output", (t) => {
+  const {codexHome, filePath} = fixture();
+  t.after(() => fs.rmSync(codexHome, {recursive:true,force:true}));
+  writeEvent(filePath, {type:"response_item",payload:{
+    type:"custom_tool_call", name:"exec", call_id:"clock",
+    input:'// @exec: {"yield_time_ms": 120000}\ntext(await tools.exec_command({cmd:"Get-Date -Format o",sandbox_permissions:"require_escalated",justification:"Allow lab clock check?"}))'
+  }});
+  const observer = new CodexSessionObserver({codexHome});
+  const read = () => { observer.lastApprovalScanAt=0; return observer.snapshot().pendingApprovals.map(x=>x.callId); };
+  assert.deepEqual(read(), ["clock"]);
+  for (const id of ["other", "clock"]) {
+    writeEvent(filePath, {type:"response_item",payload:{type:"custom_tool_call_output",call_id:id,output:"done"}});
+    assert.deepEqual(read(),id==="clock"?[]:["clock"]);
+  }
+  assert.equal(observer.snapshot().waitingApproval,false);
+});
+
+test("26.1218 accepts mixed quoting and ignores permission examples inside commands and comments", () => {
+  for (const [input,expected] of [
+    ["await tools.exec_command({justification:'clock', 'sandbox_permissions': 'require_escalated'})",true],
+    ['await tools.exec_command({cmd:"date","justification":"clock",sandbox_permissions:"require_escalated",})',true],
+    ["await tools.exec_command({sandbox_permissions:'use_default',justification:'clock'})",false],
+    ["await tools.exec_command({sandbox_permissions:'require_escalated'})",false],
+    ["await tools.exec_command({cmd:'foo',not_sandbox_permissions:'require_escalated',justification:'clock'})",false],
+    ['await tools.exec_command({cmd:"print({sandbox_permissions:\'require_escalated\',justification:\'clock\'})"})',false],
+    ['// tools.exec_command({sandbox_permissions:"require_escalated",justification:"demo"})',false],
+    ['await tools.exec_command({cmd:"date" /*, sandbox_permissions:"require_escalated",justification:"demo"*/})',false]
+  ]) {
+    const observer = new CodexSessionObserver();
+    observer.ingestLine(JSON.stringify({type:"response_item",payload:{type:"custom_tool_call",name:"exec",call_id:"t",input}}));
+    assert.equal(observer.snapshotValue.waitingApproval,expected,input);
+  }
 });

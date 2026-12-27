@@ -183,7 +183,7 @@ test("background Desktop lifecycle preserves RUN STOP DENY and ALLOW semantics u
   runtime.desktopBridge = {
     isConnected: () => true,
     activateThread: async () => {},
-    snapshot: async () => ({ waitingApproval: true }),
+    snapshot: async () => ({ activeThreadKey: targetThread, waitingApproval: true }),
     reject: async () => {
       pendingApprovals = [];
       runtime.syncSessionObserverState(rootSnapshot());
@@ -229,7 +229,7 @@ test("background Desktop lifecycle preserves RUN STOP DENY and ALLOW semantics u
   runtime.desktopBridge = {
     isConnected: () => true,
     activateThread: async () => {},
-    snapshot: async () => ({ waitingApproval: true }),
+    snapshot: async () => ({ activeThreadKey: targetThread, waitingApproval: true }),
     approve: async () => {
       pendingApprovals = [];
       return { waitingApproval: false };

@@ -3,6 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+export function isThreadId(id) {
+  return typeof id === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
+}
+
 export class CodexCliClient {
   constructor(config) {
     this.config = config;
@@ -134,7 +138,10 @@ export class CodexCliClient {
     if (this.config.model) args.push("--model", this.config.model);
     if (this.config.profile && this.config.profile !== "default") args.push("--profile", this.config.profile);
     args.push("exec");
-    if (options.resumeLast) args.push("resume", "--last");
+    if (options.resumeLast) {
+      if (!isThreadId(options.threadId)) throw new Error("A confirmed CLI thread ID is required.");
+      args.push("resume", options.threadId);
+    }
     args.push("--json", "--skip-git-repo-check", "-");
     return args;
   }

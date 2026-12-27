@@ -1,6 +1,12 @@
-import { CodexCliClient } from "./CodexCliClient.mjs";
+import { randomUUID } from "node:crypto";
+import { CodexCliClient, isThreadId } from "./CodexCliClient.mjs";
 
 const MAX_ITEMS = 50;
+const CLI_APPROVAL_HELP = new Set([
+  "- To review requests yourself, run this turn from the TUI.",
+  "- To change the thread's saved reviewer, pass `--config 'approvals_reviewer=\"auto_review\"'` to `codex exec resume`.",
+  "- To disable approval prompts for this and future turns, pass `--config 'approval_policy=\"never\"'` to `codex exec resume`."
+]);
 
 export class CodexRuntimeAdapter {
   constructor(config, eventBus) {
@@ -11,7 +17,6 @@ export class CodexRuntimeAdapter {
     this.tasks = [];
     this.conversations = [];
     this.approvals = [];
-    this.sessionApprovalPolicyOverride = undefined;
   }
 
   async health() {
@@ -85,9 +90,13 @@ export class CodexRuntimeAdapter {
     return this.startCliRun(input);
   }
 
-  async cancelTask(taskId) {
-    const task = this.tasks.find((item) => item.id === taskId)
-      || this.tasks.find((item) => ["running", "waiting_approval"].includes(item.status));
+  async cancelTask(taskId, conversationId) {
+    const active = this.tasks.filter((item) =>
+      ["running", "waiting_approval"].includes(item.status)
+      && (!taskId || item.id === taskId)
+      && (!conversationId || item.conversationId === conversationId));
+    if (active.length > 1) throw new Error("Select the task to stop.");
+    const [task] = active;
     if (!task) return { ok: true, metadata: { noop: true } };
 
     task.status = "cancelling";
@@ -126,17 +135,21 @@ export class CodexRuntimeAdapter {
 
     const decision = normalizeApprovalDecision(input);
     const task = this.tasks.find((item) => item.id === pending.taskId);
+    if (!task || task.status !== "waiting_approval" || task.metadata.pendingApprovalId !== pending.id
+      || (input.taskId && input.taskId !== task.id)
+      || (input.conversationId && input.conversationId !== task.conversationId)) {
+      throw new Error("CLI approval target changed.");
+    }
     const wroteToProcess = this.cli.write(pending.taskId, decision.stdinResponse);
+    if (!wroteToProcess) {
+      throw new Error("CLI input is closed. Review the request in the originating terminal.");
+    }
     const now = new Date().toISOString();
 
     pending.status = decision.approved ? "approved" : "rejected";
     pending.resolvedAt = now;
     pending.updatedAt = now;
     pending.metadata = { ...pending.metadata, decision: decision.value, wroteToProcess };
-
-    if (decision.value === "acceptForSession") {
-      this.sessionApprovalPolicyOverride = "never";
-    }
 
     if (task) {
       task.status = decision.approved ? "running" : "blocked";
@@ -157,15 +170,6 @@ export class CodexRuntimeAdapter {
       }
     });
 
-    if (!wroteToProcess && task?.status === "running") {
-      this.eventBus.publish({
-        source: this.source,
-        type: "runtime.error",
-        taskId: task.id,
-        payload: { error: "Codex approval process was no longer writable; resume is required." }
-      });
-    }
-
     return pending;
   }
 
@@ -177,9 +181,12 @@ export class CodexRuntimeAdapter {
     if (action === "events") return this.eventBus.list(50).filter((event) => event.source === this.source);
     if (action === "models") throw unsupported("models", "Codex CLI does not expose a stable model-list contract here.");
     if (action === "metrics") return (await this.health()).details;
-    if (action === "new-task") return this.startCliRun({ ...payload, resumeLast: false });
+    if (action === "new-task") {
+      if (!payload.content && !payload.prompt && !payload.title) return { ok:true, metadata:{surface:"cli", draft:true} };
+      return this.startCliRun({ ...payload, resumeLast:false });
+    }
     if (action === "continue") return this.startCliRun({ ...payload, resumeLast: true });
-    if (action === "stop") return this.cancelTask(payload.taskId);
+    if (action === "stop") return this.cancelTask(payload.taskId, payload.conversationId);
     if (action === "send") return this.sendMessage(payload);
     if (action === "approve" || action === "reject") {
       return this.decideApproval({
@@ -214,12 +221,15 @@ export class CodexRuntimeAdapter {
     }
 
     const reasoning = normalizeReasoning(input.reasoning);
-    const approvalPolicy = input.approvalPolicy
-      || this.sessionApprovalPolicyOverride
-      || this.config.approvalPolicy;
+    const approvalPolicy = this.config.approvalPolicy;
+    const target = input.resumeLast ? this.conversations.find(item =>
+      item.id === input.conversationId && item.metadata?.surface === "cli"
+      && isThreadId(item.metadata.threadId) && item.id === "codex:" + item.metadata.threadId
+    ) : undefined;
+    if (input.resumeLast && !target) throw new Error("Select a confirmed CLI session before resuming.");
     const now = new Date().toISOString();
-    const taskId = `codex:cli:${Date.now()}`;
-    const conversationId = `codex:conversation:${Date.now()}`;
+    const taskId = "codex:cli:" + randomUUID();
+    const conversationId = target?.id || "codex:conversation:" + randomUUID();
     const task = {
       id: taskId,
       source: this.source,
@@ -236,10 +246,11 @@ export class CodexRuntimeAdapter {
         prompt: content,
         reasoning,
         approvalPolicy,
-        resumeLast: Boolean(input.resumeLast)
+        threadId: target?.metadata.threadId,
+        resumeLast: Boolean(target)
       }
     };
-    const conversation = {
+    const conversation = target || {
       id: conversationId,
       source: this.source,
       title: task.title,
@@ -249,6 +260,12 @@ export class CodexRuntimeAdapter {
       metadata: { mode: "cli", surface: "cli", persistent: false }
     };
 
+    if (target) {
+      target.taskIds = [taskId, ...target.taskIds].slice(0, MAX_ITEMS);
+      target.updatedAt = now;
+      this.conversations = this.conversations.filter(item => item !== target);
+    }
+    const request = { clientId: input.clientId, requestId: input.requestId };
     this.tasks = [task, ...this.tasks].slice(0, MAX_ITEMS);
     this.conversations = [conversation, ...this.conversations].slice(0, MAX_ITEMS);
     this.eventBus.publish({ source: this.source, type: "task.created", taskId, agentId: task.agentId, conversationId, payload: task });
@@ -256,10 +273,11 @@ export class CodexRuntimeAdapter {
 
     const run = this.cli.start(withReasoningDirective(content, reasoning), {
       taskId,
-      resumeLast: Boolean(input.resumeLast),
+      resumeLast: Boolean(target),
+      threadId: target?.metadata.threadId,
       approvalPolicy,
       timeoutMs: this.config.runTimeoutMs,
-      onEvent: (event) => this.handleCliEvent(taskId, event),
+      onEvent: (event) => this.handleCliEvent(taskId, event, request),
       onStderr: (line) => this.handleCliStderr(taskId, line),
       onError: (error) => this.finishCliTask(taskId, "failed", { error: error.message }),
       onTimeout: (result) => this.finishCliTask(taskId, "timeout", result),
@@ -284,9 +302,9 @@ export class CodexRuntimeAdapter {
     };
   }
 
-  handleCliEvent(taskId, event) {
+  handleCliEvent(taskId, event, request = {}) {
     const task = this.tasks.find((item) => item.id === taskId);
-    if (!task || task.status === "cancelling") return;
+    if (!task || !["running", "queued", "waiting_approval"].includes(task.status)) return;
     task.updatedAt = new Date().toISOString();
 
     const approval = approvalFromCliEvent(task, event);
@@ -297,8 +315,21 @@ export class CodexRuntimeAdapter {
 
     const threadId = event.thread_id || event.threadId;
     if (event.type === "thread.started" && threadId) {
-      task.metadata.threadId = String(threadId);
-      this.eventBus.publish({ source: this.source, type: "conversation.created", taskId, conversationId: task.conversationId, payload: { threadId } });
+      const prior = task.metadata.threadId;
+      if (prior && prior !== threadId) {
+        this.finishCliTask(taskId, "failed", { error:"Unexpected CLI thread." });
+        void this.cli.stop(taskId, this.config.stopTimeoutMs).catch(() => {});
+        return;
+      }
+      if (!isThreadId(threadId)) return;
+      const conversation = this.conversations.find(c => c.taskIds.includes(taskId));
+      if (!conversation) return;
+      conversation.metadata.threadId = task.metadata.threadId = threadId;
+      conversation.id = task.conversationId = "codex:" + threadId;
+      this.eventBus.publish({
+        source:this.source, type:"conversation.created", taskId, conversationId:conversation.id,
+        payload:{threadId, surface:"cli", ...request}
+      });
       return;
     }
     if (event.type === "turn.started") {
@@ -329,7 +360,7 @@ export class CodexRuntimeAdapter {
   }
 
   handleCliStderr(taskId, line) {
-    if (!line || /^(warning|warn):/i.test(line)) return;
+    if (!line || /^(warning|warn):/i.test(line) || CLI_APPROVAL_HELP.has(line.trim())) return;
     const task = this.tasks.find((item) => item.id === taskId);
     this.eventBus.publish({ source: this.source, type: "runtime.error", taskId, conversationId: task?.conversationId, payload: { error: redactText(line) } });
   }
@@ -341,7 +372,9 @@ export class CodexRuntimeAdapter {
       return this.finishCliTask(taskId, "cancelled", { ...result, stopped: true });
     }
     if (!["running", "queued", "waiting_approval"].includes(task.status)) return;
-    if (task.status === "waiting_approval") return;
+    if (task.status === "waiting_approval") {
+      return this.finishCliTask(taskId, "failed", {error:"CLI exited while awaiting a decision."});
+    }
     this.finishCliTask(taskId, result.code === 0 ? "completed" : "failed", result);
   }
 
@@ -374,7 +407,8 @@ export class CodexRuntimeAdapter {
 
   findPendingApproval(approvalId) {
     const requested = String(approvalId || "").replace(/^codex:approval:/, "");
-    return this.approvals.find((approval) => approval.status === "pending" && (!requested || approval.id === approvalId || approval.id === `codex:approval:${requested}` || approval.metadata?.rawId === requested));
+    if (!requested) return undefined;
+    return this.approvals.find((approval) => approval.status === "pending" && ( approval.id === approvalId || approval.id === `codex:approval:${requested}` || approval.metadata?.rawId === requested));
   }
 
   cancelPendingApprovals(taskId, reason) {
@@ -423,10 +457,15 @@ function approvalFromCliEvent(task, event) {
 }
 
 function normalizeApprovalDecision(input) {
-  const approved = input.decision === "approve" || ["once", "session", "always", "acceptForSession"].includes(input.approvalDecision);
-  const session = input.approvalScope === "session" || input.approvalDecision === "acceptForSession";
-  if (!approved) return { value: "deny", approved: false, stdinResponse: "deny\n" };
-  if (session) return { value: "acceptForSession", approved: true, stdinResponse: "always\n" };
+  if (input.approvalScope === "session" || ["session","always","acceptForSession"].includes(input.approvalDecision)) {
+    throw new Error("Only single decisions are supported for CLI tasks.");
+  }
+  if (input.decision === "reject" || ["deny", "decline", "cancel"].includes(input.approvalDecision)) {
+    return { value:"deny", approved:false, stdinResponse:"deny\n" };
+  }
+  if (input.decision !== "approve" && !["accept", "once"].includes(input.approvalDecision)) {
+    throw new Error("Unknown CLI decision.");
+  }
   return { value: "accept", approved: true, stdinResponse: "once\n" };
 }
 

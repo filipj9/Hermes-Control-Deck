@@ -57,3 +57,18 @@ test("public copy ships a template environment only, never a live secret file", 
   assert.equal(fs.existsSync(path.join(root, ".env.example")), true);
   assert.match(fs.readFileSync(path.join(root, ".env.example"), "utf8"), /CONTROL_AUTH_TOKEN=generate-a-long-random-token/);
 });
+
+test("public test fixtures only contain synthetic UUID literals", () => {
+  const testsDir = path.join(root, "tests");
+  const uuid = /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/gi;
+  const synthetic = /^20000000-0000-4000-8000-\d{12}$/;
+  for (const file of textFiles(testsDir)) {
+    const text = fs.readFileSync(file, "utf8");
+    for (const match of text.matchAll(uuid)) {
+      if (!synthetic.test(match[0])) {
+        const line = text.slice(0, match.index).split("\n").length;
+        assert.fail(`Use a synthetic UUID in ${path.relative(root, file)} at line ${line}`);
+      }
+    }
+  }
+});

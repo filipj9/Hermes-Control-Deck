@@ -71,19 +71,11 @@ after explicit opt-in; CLI-first behavior remains the default. See
 
 ## Status
 
-This repository is an alpha release candidate: **v0.1.0-alpha**.
+**v0.2.0-alpha.1** is a pre-release. Codex CLI remains the default. The optional Windows Desktop integration is experimental.
 
-The current public tree has been checked with:
-
-- **164/164** automated tests passing in the isolated release staging tree;
-- **20/20** JavaScript syntax checks passing for the application check list;
-- local API smoke checks for health, runtimes, agents, tasks, sessions,
-  approvals, and events;
-- public-tree checks for secrets, machine-specific defaults, and private
-  bridge imports.
-
-See [PUBLIC_RELEASE_AUDIT.md](PUBLIC_RELEASE_AUDIT.md) for the complete local
-release audit.
+[PUBLIC_RELEASE_AUDIT.md](PUBLIC_RELEASE_AUDIT.md) records an earlier staging
+run. For this checkout, follow the verification steps below and check each
+enabled runtime before relying on it.
 
 Two compatibility limits remain intentional:
 
@@ -229,7 +221,6 @@ through a fast-forward pull:
 git pull --ff-only
 npm install
 npm run check
-npm test
 npm start
 ```
 
@@ -282,7 +273,10 @@ concurrency limits are handled by the server adapter.
 Approval behavior is runtime-dependent. The adapter and fixtures understand the
 normalized approval event, but the installed CLI must actually emit that event
 for a pending approval to appear. A successful fixture test is not proof that
-every CLI version will produce a live approval request.
+every CLI version will produce a live approval request. A decision also
+requires a writable input stream. Some non-interactive CLI builds close it.
+A continuation must identify an exact CLI session. Use NEW for a fresh task
+if the original session is unavailable.
 
 ## Phone and PWA Access
 
@@ -341,13 +335,17 @@ Syntax checks:
 npm run check
 ```
 
-Automated tests:
+Run `npm test` in a clean checkout before creating `.env`. The public release
+boundary test deliberately rejects a live configuration file. Keep your
+working configuration in place when updating and run the test suite in
+a separate clean copy.
 
-```text
-node --test tests/*.test.mjs
-```
-
-Local API smoke audit:
+With your local server running, check each enabled runtime. The following
+command reads the server port and token from the local configuration. It
+reports partial reads, offline runtimes and missing Desktop Micro readiness
+as failures. It does not submit a task or prove end-to-end operation.
+For a custom origin, set both `CONTROL_BASE_URL` (loopback or HTTPS) and
+`CONTROL_AUTH_TOKEN` in the audit process environment.
 
 ```text
 npm run audit
@@ -441,6 +439,7 @@ See [SECURITY.md](SECURITY.md) and [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 - [docs/CLEAN_MACHINE_TEST.md](docs/CLEAN_MACHINE_TEST.md) - clean-machine test plan;
 - [docs/PATCH_04_WEB_PUSH.md](docs/PATCH_04_WEB_PUSH.md) - secure opt-in Web Push setup and verification;
 - [docs/PATCH_06_CODEX_26_928_FOLLOWUP.md](docs/PATCH_06_CODEX_26_928_FOLLOWUP.md) - bounded Hermes health and the isolated Codex 26.928 Desktop follow-up;
+- [docs/PATCH_07_CODEX_26_1103_WEBPACK.md](docs/PATCH_07_CODEX_26_1103_WEBPACK.md) - fail-closed numeric webpack/Micro compatibility through the guarded 26.1103 snapshot;
 - [docs/STABILITY_OUTPUT_PUSH_PATCH_SERIES.md](docs/STABILITY_OUTPUT_PUSH_PATCH_SERIES.md) - ordered installation, verification and rollback guide for the stability update;
 - [docs/CODEX_UPDATE_HARDENING.md](docs/CODEX_UPDATE_HARDENING.md) - current Codex update, security and experimental Desktop hardening;
 - [docs/HERMES_GATEWAY_TUI.md](docs/HERMES_GATEWAY_TUI.md) - optional Gateway/TUI and approval bridge;

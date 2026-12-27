@@ -72,7 +72,7 @@ export class CodexRuntimeAdapter {
       const appServerConnected = this.appServer?.describe()?.connected || false;
       const nativeDesktopConnected = this.desktopBridge?.isConnected() || false;
       const observed = this.sessionObserver?.snapshot();
-      const desktopAvailable = nativeDesktopConnected;
+      const desktopAvailable = nativeDesktopConnected && this.desktopBridgeReady === true && this.microHealth?.ready === true;
       const desktopConnected = nativeDesktopConnected;
       const activeSurface = normalizeCodexSurface(surface);
       const ok = activeSurface === "desktop" ? desktopAvailable : cliAvailable;
@@ -95,6 +95,8 @@ export class CodexRuntimeAdapter {
               hiddenAppServerConnected: appServerConnected,
               appServer: this.appServer?.describe() || { available: false },
               nativeBridge: this.desktopBridge?.describe() || { available: false },
+              visibleThread: nativeDesktopConnected ? this.desktopBridge?.lastSnapshot?.activeThreadKey : undefined,
+              micro: this.desktopBridgeReady && nativeDesktopConnected ? this.microHealth : undefined,
               reasoning: this.desktopBridge?.lastSnapshot?.reasoning,
               model: this.desktopBridge?.lastSnapshot?.model,
               observer: this.sessionObserver?.describe() || { available: false },
@@ -135,7 +137,7 @@ export class CodexRuntimeAdapter {
     if (this.cli || this.appServer || this.desktopBridge) {
       const cliAvailable = this.cli?.isAvailable() || false;
       const observed = this.sessionObserver?.snapshot();
-      const desktopAvailable = this.desktopBridge?.isConnected() || false;
+      const desktopAvailable = Boolean(this.desktopBridge?.isConnected() && this.desktopBridgeReady && this.microHealth?.ready);
       const activeSurface = normalizeCodexSurface(this.activeSurface);
       const activeAvailable = activeSurface === "desktop" ? desktopAvailable : cliAvailable;
       const desktopWorking = Boolean(
@@ -707,11 +709,12 @@ export class CodexRuntimeAdapter {
       const threadKey = stripDesktopConversationId(payload.conversationId);
       if (!threadKey) throw new Error("Codex Desktop session id is required.");
       await this.ensureDesktopBridgeReady();
-      await this.desktopBridge.activateThread(threadKey);
+      const selected = await this.desktopBridge.activateThread(threadKey);
+      if (selected?.activeThreadKey !== threadKey) throw new Error("Desktop did not confirm the requested session.");
       this.desktopNewTaskDrafts.delete(desktopDraftKey(payload.clientId));
       this.selectedAppThreadId = threadKey;
       this.activeAppThreadId = threadKey;
-      return this.refreshDesktopConversations();
+      return this.refreshDesktopConversations(selected);
     }
     if (action === "events") return this.eventBus.list(50).filter((event) => event.source === this.source);
     if (action === "workspace") return this.openDesktopWorkspace();
@@ -776,6 +779,7 @@ export class CodexRuntimeAdapter {
           if (before.working) break;
         }
       }
+      if (requestedThreadKey && before.activeThreadKey !== requestedThreadKey) throw new Error("STOP target changed.");
       if (!before.working) {
         return { ok: true, metadata: { noop: true, reason: "no-active-desktop-task" } };
       }
@@ -829,15 +833,16 @@ export class CodexRuntimeAdapter {
     }
     const pendingNewTask = Boolean(draft && Date.now() - draft.createdAt < 120000);
     const forceNewTask = input.resumeLast === false || pendingNewTask;
+    let draftThreadKey = draft?.threadKey;
     if (input.resumeLast === false && !pendingNewTask) {
-      await this.desktopBridge.createNewTask();
+      draftThreadKey = (await this.desktopBridge.createNewTask())?.activeThreadKey;
     }
     const before = await this.desktopBridge.snapshot();
-    if (pendingNewTask && String(before.activeThreadKey || "") !== String(draft.threadKey || "")) {
+    if ((pendingNewTask || draftThreadKey) && String(before.activeThreadKey || "") !== String(draftThreadKey || "")) {
       throw new Error("The new Codex composer is no longer active. Press NEW again before sending.");
     }
     const targetThreadKey = forceNewTask
-      ? undefined
+      ? draftThreadKey
       : requestedThreadKey || before.activeThreadKey;
     const observerBaseline = this.captureSessionObserverBaseline();
     const promptSubmittedAtMs = Date.now();
@@ -878,7 +883,8 @@ export class CodexRuntimeAdapter {
     let after;
     try {
       after = await this.desktopBridge.sendPrompt(content, {
-        threadKey: targetThreadKey
+        threadKey: targetThreadKey,
+        newComposer: forceNewTask && !targetThreadKey
       });
     } catch (error) {
       const failedAt = new Date().toISOString();
@@ -1067,6 +1073,7 @@ export class CodexRuntimeAdapter {
     if (!before.waitingApproval) {
       throw new Error("Codex Desktop has no pending approval.");
     }
+    if (requestedThreadKey && before.activeThreadKey !== requestedThreadKey) throw new Error("Approval target changed.");
     const expectedApprovalId = `codex:desktop:approval:${before.activeThreadKey || "active"}`;
     if (input.approvalId && input.approvalId !== expectedApprovalId) {
       throw new Error("Codex Desktop approval does not match the active task.");
@@ -1429,8 +1436,10 @@ export class CodexRuntimeAdapter {
         return;
       }
       this.desktopBridgeLastProbeAt = Date.now();
-      if (!this.desktopBridgeReady) {
-        await this.desktopBridge.enableMicroRuntime();
+      if (!this.desktopBridgeReady || !this.desktopBridge.isConnected()) {
+        const probe = await this.desktopBridge.enableMicroRuntime();
+        this.microHealth = { ready: probe?.ready === true, mechanism: probe?.mechanism };
+        if (!this.microHealth.ready) throw new Error("Micro unavailable");
         this.desktopBridgeReady = true;
         this.eventBus.publish({
           source: this.source,
@@ -1515,6 +1524,14 @@ export class CodexRuntimeAdapter {
       });
       const trackedThreadIds = new Set(trackedObserverTasks
         .map((task) => String(task.metadata.threadId)));
+      // An approval first observed in the background has no locally submitted task.
+      // Keep reading its own session until we see the matching output.
+      for (const approval of this.approvals) {
+        const meta = approval.metadata;
+        if (approval.status === "pending" && meta?.observerApproval && meta.threadId) {
+          trackedThreadIds.add(meta.threadId);
+        }
+      }
       for (const threadId of trackedThreadIds) {
         if (threadId === snapshot?.threadId) continue;
         const targetedSnapshot = this.sessionObserver.snapshotForThread?.(threadId);
@@ -1558,6 +1575,7 @@ export class CodexRuntimeAdapter {
   reconcileNativeApprovalSnapshot(nativeSnapshot, observer) {
     if (
       !nativeSnapshot?.waitingApproval
+      || nativeSnapshot.approvalDetection === "approval-card"
       || !observer?.threadId
       || nativeSnapshot.activeThreadKey !== observer.threadId
       || !this.observerConfirmsNoApproval(observer, nativeSnapshot)
@@ -1748,7 +1766,9 @@ export class CodexRuntimeAdapter {
       || (Array.isArray(snapshot.pendingApprovals) && snapshot.pendingApprovals.length)
     );
     if (terminalTaskForSnapshot && snapshotClaimsLateActivity) {
-      this.syncObservedDesktopApproval({ ...snapshot, waitingApproval: false, pendingApprovals: [] }, conversationId, now);
+      // Only the completed foreground turn is stale. Independent requests may still be open.
+      const pendingApprovals = (snapshot.pendingApprovals || []).filter((item) => item.threadId !== snapshot.threadId);
+      this.syncObservedDesktopApproval({ ...snapshot, waitingApproval: false, pendingApprovals }, conversationId, now);
       return;
     }
     this.syncObservedDesktopApproval(snapshot, conversationId, now);
@@ -2247,9 +2267,13 @@ export class CodexRuntimeAdapter {
     }
 
     const requestedThreadKey = pending.metadata?.threadId;
-    if (requestedThreadKey) await this.desktopBridge.activateThread(requestedThreadKey);
+    if (!requestedThreadKey || (input.conversationId && stripDesktopConversationId(input.conversationId) !== requestedThreadKey)) {
+      throw new Error("Approval target changed.");
+    }
+    await this.desktopBridge.activateThread(requestedThreadKey);
     const approved = input.decision === "approve";
     const before = await this.desktopBridge.snapshot();
+    if (before.activeThreadKey !== requestedThreadKey) throw new Error("Approval target changed.");
     if (!before.waitingApproval) {
       throw new Error("Codex Desktop has no pending approval in the visible task.");
     }

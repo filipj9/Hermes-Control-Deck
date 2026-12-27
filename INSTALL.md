@@ -8,9 +8,8 @@ use [`docs/CLEAN_INSTALLATION.md`](docs/CLEAN_INSTALLATION.md).
 
 - Node.js version listed in `COMPATIBILITY.md`;
 - a supported package manager;
-- a separately installed Hermes WebUI/backend;
-- a locally installed and authenticated Codex CLI;
-- a workspace directory accessible to the Codex CLI process;
+- at least one runtime (Hermes WebUI/backend or an authenticated Codex CLI);
+- a workspace accessible to the CLI if using Codex;
 - a trusted local network or VPN for phone access.
 
 The supported baseline is Node.js 20 or newer. Exact Hermes WebUI and Codex
@@ -31,6 +30,11 @@ Install the project dependencies:
 ```powershell
 npm install
 ```
+
+Run `npm test` in a clean checkout before creating `.env`. The public release
+boundary test deliberately rejects a live configuration file. Keep your
+working configuration in place when updating and run the test suite in
+a separate clean copy.
 
 ```powershell
 Copy-Item .env.example .env
@@ -73,7 +77,6 @@ Stop the running server and keep your local `.env` in place:
 git pull --ff-only
 npm install
 npm run check
-npm test
 npm start
 ```
 

@@ -10,6 +10,11 @@ const state = {
   codexSessionMode: readStoredCodexSessionMode(initialTheme),
   codexSurfaceMode: "cli",
   selectedConversationId: undefined,
+  selectionBySource: {},
+  selecting: false,
+  codexNewTaskPending: false,
+  codexPendingRequestId: undefined,
+  sectionRefreshPromises: {},
   sectionFilters: {
     agents: "codex",
     tasks: "codex",
@@ -21,7 +26,7 @@ const state = {
   tasks: [],
   conversations: [],
   approvals: [],
-  completionNotices: readStoredCompletionNotices(),
+  completionNotices: [],
   lastCompletionBadgeCount: 0,
   push: {
     serverEnabled: false,
@@ -240,6 +245,10 @@ function mountPremiumViolet() {
   el.runtimeTabs = queryAll("#premiumAgentKeys [data-runtime]");
 }
 
+const link = { open:false, lastOk:0, failed:false, partial:[] };
+const drafts = new Map();
+let displayedDraft;
+
 boot();
 
 async function boot() {
@@ -248,7 +257,6 @@ async function boot() {
   document.body.classList.toggle("stage-mode", state.stageMode);
   renderHardwareDeck();
   renderStudioBoard();
-  hydrateFromCache();
   bindControls();
   bindPrompt();
   initTilt();
@@ -256,6 +264,7 @@ async function boot() {
   if (isVioletTheme()) {
     markAppReady(650);
     ensureControlSession().then(async () => {
+      hydrateFromCache();
       connectEvents();
       startLiveRefresh();
       await refreshAll();
@@ -269,6 +278,7 @@ async function boot() {
 
   try {
     await ensureControlSession();
+    hydrateFromCache();
     connectEvents();
     startLiveRefresh();
     await refreshAll();
@@ -315,7 +325,7 @@ function premiumDeckControls(source) {
       action: "status",
       icon: "",
       label: "MODE",
-      readout: codex ? "CLI" : "HERMES",
+      readout: codex ? (state.codexSurfaceMode === "desktop" ? "DESK" : "CLI") : "HERMES",
       tone: "violet",
       knob: true
     },
@@ -384,7 +394,44 @@ function premiumControlIcon(slot) {
   return icons[slot] || '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" fill="none"/></svg>';
 }
 
+function awaitingGatewayAck(approval) {
+  return approval?.metadata?.bridgeStatus === "decision_queued"
+    || ["queued","claimed"].includes(approval?.metadata?.decisionStatus);
+}
+
+function renderTarget() {
+  const button = document.getElementById("deckScreen");
+  if (!button) return;
+  const source = state.activeRuntime;
+  const id = selectedConversationIdFor(source);
+  const target = state.conversations.find(item => item.source === source && item.id === id);
+  const title = target?.title || (id ? "Verify session" : (source === "codex" && state.codexNewTaskPending ? "New chat" : "Choose session"));
+  const approval = selectedPendingApprovalFor(source);
+  const queued = awaitingGatewayAck(approval);
+  const task = state.tasks.find(item => item.source === source && item.conversationId === id
+    && ["running","waiting_approval","queued"].includes(item.status));
+  button.querySelector("#screenSource").textContent = source === "codex" ? "Codex / " + state.codexSurfaceMode : "Hermes";
+  button.querySelector("#screenTarget").textContent = title;
+  button.querySelector("#screenSignal").textContent = queued ? "QUEUED" : approval ? "REVIEW" : task ? "ACTIVE" : id ? "SELECTED" : "SESSIONS";
+  button.onclick = () => document.querySelector('#premiumShell [data-inspector="sessions"]')?.click();
+  const card = document.getElementById("approvalCard");
+  card.hidden = !approval;
+  if (approval) {
+    if (card.dataset.request !== approval.id) card.open = false;
+    card.dataset.request = approval.id;
+    card.querySelector("span").textContent = queued ? "Waiting for Hermes ACK" : approval.title || "Review request";
+    card.querySelector("p").textContent = approval.body || approval.metadata?.command || title;
+    card.querySelector("small").textContent = queued ? "Delivery pending. No further action needed."
+      : source === "codex" ? "ALLOW or OK once · DENY or NO to reject"
+      : "ALLOW once · OK for this session · DENY or NO to reject";
+  }
+  for (const key of el.hardwareDeck.querySelectorAll('[data-action="approve"],[data-action="reject"]')) {
+    if (!key.classList.contains("is-working")) key.disabled = queued || Boolean(state.sendingDecision);
+  }
+}
+
 function renderPremiumAgentConsole() {
+  renderTarget();
   const lanes = ["codex", "hermes"].map((source) => {
     const signal = agentSignal(source);
     const active = source === state.activeRuntime;
@@ -541,22 +588,29 @@ function bindControls() {
     }
 
     if (conversationRow) {
-      pulseHaptic(8);
-      state.selectedConversationId = conversationRow.dataset.conversationId;
-      state.codexSessionMode = "current";
-      localStorage.setItem("hermes_control_codex_session_mode_v1", "current");
-      if (el.streamPanel) {
-        el.streamPanel.dataset.focusConversationId = state.selectedConversationId;
-      }
-      renderSessions();
+      if (state.selecting || state.promptSending) return;
+      const { source, conversationId, conversationTitle } = conversationRow.dataset;
+      if (source !== state.activeRuntime) return;
+      state.selecting = true;
+      conversationRow.setAttribute("aria-busy","true");
       try {
-        if (conversationRow.dataset.source === "codex" && state.codexSurfaceMode === "desktop") {
+        if (source === "codex" && state.codexSurfaceMode === "desktop") {
           await postJson("/api/actions", {
-            source: "codex",
-            action: "select-session",
-            payload: { surface: "desktop", conversationId: state.selectedConversationId }
+            source, action:"select-session",
+            payload:{ surface:"desktop", clientId:state.clientId, conversationId }
           });
         }
+        state.selectedConversationId = conversationId;
+        if (source === "codex") {
+          state.codexNewTaskPending = false;
+          state.codexPendingRequestId = undefined;
+          state.codexSessionMode = "current";
+        }
+        showTargetDraft();
+        el.streamPanel.dataset.focusTaskId = "";
+        el.streamPanel.dataset.focusConversationId = state.selectedConversationId;
+        renderSessions();
+        addLocalEvent(source, "conversation.selected", conversationTitle || "Session selected.");
         await Promise.all([
           refreshSection("sessions", { force: true }),
           refreshSection("tasks", { force: true }),
@@ -565,14 +619,12 @@ function bindControls() {
         ]);
         renderStreams();
       } catch (error) {
-        addLocalEvent(conversationRow.dataset.source || state.activeRuntime, "runtime.error", error.message);
-        setRuntimeActivity(conversationRow.dataset.source || state.activeRuntime, "error");
+        addLocalEvent(source, "runtime.error", error.message);
+        setRuntimeActivity(source, "error");
+      } finally {
+        state.selecting = false;
+        conversationRow.removeAttribute("aria-busy");
       }
-      addLocalEvent(
-        conversationRow.dataset.source || state.activeRuntime,
-        "conversation.selected",
-        conversationRow.dataset.conversationTitle || "Session selected."
-      );
       return;
     }
 
@@ -689,6 +741,23 @@ function bindControls() {
 }
 
 function bindPrompt() {
+  const list = document.getElementById("promptPresets");
+  const save = document.getElementById("rememberDraft");
+  list.onchange = () => {
+    const text = list.value;
+    list.selectedIndex = 0;
+    if (!text) return;
+    const field = el.promptInput;
+    field.setRangeText(text, field.selectionStart, field.selectionEnd, "end");
+    field.dispatchEvent(new Event("input",{bubbles:true}));
+    field.focus();
+  };
+  save.onclick = () => {
+    const text = el.promptInput.value.trim();
+    if (!text || [...list.options].some(option => option.value === text)) return;
+    if (list.options.length >= 12) list.remove(4);
+    list.add(new Option("★ " + text.slice(0,40), text));
+  };
   if (!el.promptInput || !el.promptStrip) return;
   el.promptInput.addEventListener("input", () => {
     el.promptStrip.classList.toggle("has-input", Boolean(el.promptInput.value.trim()));
@@ -834,6 +903,7 @@ function resetTilt() {
 
 function openPromptSheet(options = {}) {
   if (!el.promptOverlay) return;
+  showTargetDraft();
   state.promptOpen = true;
   el.promptOverlay.hidden = false;
   document.body.classList.add("prompt-open");
@@ -897,7 +967,11 @@ function updatePromptPreview(sentText = "") {
 }
 
 function setActiveRuntime(source) {
+  if (state.selecting || state.promptSending) return;
+  state.selectionBySource[state.activeRuntime] = state.selectedConversationId;
   state.activeRuntime = source;
+  state.selectedConversationId = state.selectionBySource[source];
+  showTargetDraft();
   for (const section of Object.keys(state.sectionFilters)) {
     state.sectionFilters[section] = source;
   }
@@ -922,6 +996,17 @@ function setSectionFilter(section, source) {
 }
 
 async function refreshAll(options = {}) {
+  if (state.fullRefreshPromise) return state.fullRefreshPromise;
+  if (options.force && !options.manual && Date.now() - state.lastFullRefreshAt < 750) return;
+  state.fullRefreshPromise = performFullRefresh(options);
+  try { return await state.fullRefreshPromise; }
+  finally {
+    state.lastFullRefreshAt = Date.now();
+    state.fullRefreshPromise = undefined;
+  }
+}
+
+async function performFullRefresh(options = {}) {
   setLed("boot", "SYNC");
   const results = await Promise.allSettled([
     refreshRuntimes(options),
@@ -932,6 +1017,7 @@ async function refreshAll(options = {}) {
     refreshSection("events", options)
   ]);
   const failed = results.filter((result) => result.status === "rejected");
+  if (!failed.length) showNotificationResult();
   for (const result of failed) {
     addLocalEvent(state.activeRuntime, "runtime.error", result.reason?.message || "Refresh failed.");
   }
@@ -964,6 +1050,8 @@ async function refreshRuntimes(options = {}) {
 
   state.runtimeRefreshPromise = (async () => {
     const data = await getJson(refreshUrl("/api/runtimes", options));
+    link.lastOk = Date.now();
+    link.failed = Boolean(data.errors?.length);
     state.runtimes = data.items || [];
     const codexRuntime = state.runtimes.find((runtime) => runtime.source === "codex");
     const codexSurface = String(
@@ -971,7 +1059,18 @@ async function refreshRuntimes(options = {}) {
       || codexRuntime?.details?.activeSurface
       || "cli"
     ).toLowerCase();
-    state.codexSurfaceMode = codexSurface === "desktop" ? "desktop" : "cli";
+    const nextSurface = codexSurface === "desktop" ? "desktop" : "cli";
+    if (codexRuntime && nextSurface !== state.codexSurfaceMode) {
+      state.codexSurfaceMode = nextSurface;
+      state.codexNewTaskPending = false;
+      state.codexPendingRequestId = undefined;
+      state.selectionBySource.codex = undefined;
+      if (state.activeRuntime === "codex") state.selectedConversationId = undefined;
+      renderHardwareDeck();
+    }
+    if (state.runtimes.length === 1 && data.errors?.length === 0 && !state.runtimes.some(r => r.source === state.activeRuntime)) {
+      setActiveRuntime(state.runtimes[0].source);
+    }
     syncCodexReasoningFromRuntimes();
     persistCache("runtimes", state.runtimes);
     renderRuntimes(data.errors || []);
@@ -980,12 +1079,33 @@ async function refreshRuntimes(options = {}) {
 
   try {
     return await state.runtimeRefreshPromise;
+  } catch (error) {
+    link.failed = true;
+    throw error;
   } finally {
+    setLed("live","LIVE");
     state.runtimeRefreshPromise = undefined;
   }
 }
 
 async function refreshSection(section, options = {}) {
+  if (state.sectionRefreshPromises[section]) return state.sectionRefreshPromises[section];
+  const pending = performSectionRefresh(section, options);
+  state.sectionRefreshPromises[section] = pending;
+  try {
+    return await pending;
+  } catch (error) {
+    if (section === "sessions") {
+      link.partial = ["offline"];
+      setLed("live","LIVE");
+    }
+    throw error;
+  } finally {
+    delete state.sectionRefreshPromises[section];
+  }
+}
+
+async function performSectionRefresh(section, options = {}) {
   if (section === "agents") {
     const data = await getJson(refreshUrl("/api/agents", options));
     state.agents = data.items || [];
@@ -1005,7 +1125,9 @@ async function refreshSection(section, options = {}) {
 
   if (section === "sessions") {
     const data = await getJson(refreshUrl("/api/conversations", options));
-    state.conversations = data.items || [];
+    link.partial = [...new Set((data.errors || []).map(x => x.source).filter(Boolean))];
+    state.conversations = mergeSessions(state.conversations, data.items || [], link.partial);
+    setLed("live","LIVE");
     persistCache("sessions", state.conversations);
     pushErrors(data.errors);
     renderSessions();
@@ -1017,6 +1139,7 @@ async function refreshSection(section, options = {}) {
     persistCache("approvals", state.approvals);
     pushErrors(data.errors);
     renderApprovals();
+    renderTarget();
   }
 
   if (section === "events") {
@@ -1027,20 +1150,67 @@ async function refreshSection(section, options = {}) {
   }
 }
 
-async function runAction(action, button) {
+function showTargetDraft() {
   const source = state.activeRuntime;
-  const prompt = el.promptInput.value.trim();
-  if (["new-task", "continue"].includes(action) && source === "codex" && !prompt) {
-    flashButton(button, "is-done");
+  const key = [source, source === "codex" ? state.codexSurfaceMode : "", selectedConversationIdFor(source) || "new"].join("|");
+  if (displayedDraft === key) return;
+  if (displayedDraft && el.promptInput.value) drafts.set(displayedDraft, el.promptInput.value);
+  else drafts.delete(displayedDraft);
+  if (drafts.size > 20) drafts.delete(drafts.keys().next().value);
+  displayedDraft = key;
+  el.promptInput.value = drafts.get(key) || "";
+  state.lastPrompt = "";
+  updatePromptPreview();
+  el.promptStrip.classList.toggle("has-input", Boolean(el.promptInput.value.trim()));
+  resizePromptInput();
+}
+
+async function runAction(action, button) {
+  if (state.selecting || state.promptSending) return false;
+  const source = state.activeRuntime;
+  const prompt = "";
+  if (source === "codex" && state.codexSurfaceMode === "cli" && ["new-task","continue"].includes(action)) {
+    if (action === "new-task") {
+      state.selectedConversationId = undefined;
+      state.codexPendingRequestId = undefined;
+      state.codexNewTaskPending = true;
+      state.codexSessionMode = "new";
+      renderSessions();
+    }
     openPromptSheet({ focus: true });
-    addLocalEvent(source, "ui.prompt.focused", action === "continue" ? "Continue Codex task ready." : "New Codex task ready.");
     return false;
   }
-  const approval = selectedPendingApprovalFor(source);
-  if (["approve", "reject"].includes(action) && !approval) {
+  const conversationId = selectedConversationIdFor(source);
+  const active = state.tasks.filter(t => t.source === source && t.conversationId === conversationId
+    && ["running","waiting_approval","queued"].includes(t.status));
+  if (source === "codex" && (action === "stop" || action === "continue")
+    && (!conversationId || (action === "stop" && state.codexSurfaceMode === "cli" && active.length !== 1))) {
+    addLocalEvent(source,"runtime.error","Select the exact session first.");
+    return false;
+  }
+  const deciding = action === "approve" || action === "reject";
+  let approval = deciding ? selectedPendingApprovalFor(source) : undefined;
+  if (deciding) {
+    const expectedId = approval?.id;
+    try {
+      await refreshSection("approvals", {force:true});
+    } catch (error) {
+      addLocalEvent(source, "runtime.error", error.message);
+      return false;
+    }
+    approval = selectedPendingApprovalFor(source);
+    if (state.selecting || state.activeRuntime !== source || selectedConversationIdFor(source) !== conversationId
+      || (expectedId && expectedId !== approval?.id)) return false;
+  }
+  if (deciding && !approval) {
     addLocalEvent(source, "runtime.error", "No unambiguous pending approval for the selected task.");
     flashButton(button, "is-failed");
     return false;
+  }
+  if (deciding) {
+    if (state.sendingDecision || awaitingGatewayAck(approval)) return false;
+    if (source === "hermes" && approvalScopeForButton(action, button) === "session"
+      && !window.confirm("Allow this Hermes session?\n" + approval.title)) return false;
   }
   const actionKey = `${source}:${action}`;
   if (Number(state.actionLocks[actionKey] || 0) > Date.now()) return false;
@@ -1050,29 +1220,50 @@ async function runAction(action, button) {
     title: prompt ? prompt.slice(0, 80) : undefined,
     reasoning: state.reasoningLevel,
     surface: source === "codex" ? state.codexSurfaceMode : undefined,
-    conversationId: selectedConversationIdFor(source),
+    clientId: state.clientId,
+    conversationId: ["approve","reject"].includes(action) ? approval?.conversationId || conversationId : conversationId,
+    taskId: action === "stop" && active.length === 1 ? active[0].id : approval?.taskId,
     resumeLast: shouldResumeCurrent(source, action),
     approvalId: approval?.id,
     approvalScope: approvalScopeForButton(action, button),
     approvalDecision: approvalDecisionForButton(action, button)
   };
 
-  setRuntimeSignal(source, signalStatusForAction(action), signalLabelForAction(action), signalDetailForAction(action), { unread: false });
-  setRuntimeActivity(source, "working");
+  if (deciding) state.sendingDecision = approval.id;
+  if (action !== "sessions") {
+    setRuntimeSignal(source, signalStatusForAction(action), signalLabelForAction(action), signalDetailForAction(action), { unread: false });
+    setRuntimeActivity(source, "working");
+  }
   await withBusy(button, async () => {
     try {
         const data = await postJson("/api/actions", { source, action, payload });
-        addLocalEvent(source, "task.progress", `${action} OK`, data.result);
+        if (deciding && data.result?.metadata?.noop) throw new Error("Approval no longer pending.");
+        addLocalEvent(source, "ui.action.completed", `${action} OK`, data.result);
         if (action === "new-task" && source === "codex") {
           state.selectedConversationId = undefined;
+          state.codexNewTaskPending = true;
+          state.codexPendingRequestId = undefined;
           state.codexSessionMode = "current";
+          showTargetDraft();
           try {
             window.localStorage.setItem("hermes_control_codex_session_mode_v1", "current");
           } catch {
             // Optional local preference.
           }
         }
+        const queued = deciding && data.result?.metadata?.transport === "gateway_bridge" && awaitingGatewayAck(data.result);
+        if (queued) {
+          approval.metadata = { ...approval.metadata, bridgeStatus:"decision_queued" };
+          renderTarget();
+        }
         await afterAction(action);
+        if (queued) {
+          if (awaitingGatewayAck(selectedPendingApprovalFor(source))) {
+            setRuntimeSignal(source, "input", "WAITING", "Waiting for Hermes ACK", {unread:true});
+          }
+          return true;
+        }
+        if (action === "sessions") return true;
         if (keepsRuntimeWorking(action, source, payload) && !data.result?.metadata?.noop) {
           setRuntimeSignal(source, "thinking", signalLabelForAction(action), signalDetailForAction(action), { unread: false });
           setRuntimeActivity(source, "working");
@@ -1089,24 +1280,44 @@ async function runAction(action, button) {
       setLed("error", "ERR");
       return false;
     }
+  }).finally(() => {
+    if (deciding) {
+      state.sendingDecision = undefined;
+      renderTarget();
+    }
   });
 }
 
 function selectedPendingApprovalFor(source) {
-  const pending = state.approvals.filter((approval) => approval.source === source && approval.status === "pending");
-  if (pending.length <= 1) return pending[0];
+  const pending = state.approvals.filter((approval) => {
+    if (approval.source !== source || approval.status !== "pending") return false;
+    if (approval.metadata?.transport !== "gateway_bridge") return true;
+    const taskId = approval.taskId || (approval.metadata.taskId && "hermes:bridge:" + approval.metadata.taskId);
+    if (!taskId) return true;
+    const task = state.tasks.find(item => item.source === source && item.id === taskId);
+    const requested = Date.parse(approval.requestedAt || "") || 0;
+    if (task && ["completed","failed","cancelled","blocked"].includes(task.status)
+      && Date.parse(task.updatedAt || "") >= requested) return false;
+    return !state.streams.some(item => item.source === source && item.taskId === taskId
+      && ["done","error"].includes(item.status) && Number(item.lastAt) >= requested);
+  });
   const conversationId = selectedConversationIdFor(source);
-  if (!conversationId) return undefined;
+  if (!conversationId) return pending.length === 1 && !pending[0].conversationId ? pending[0] : undefined;
   const matching = pending.filter((approval) => approval.conversationId === conversationId);
   return matching.length === 1 ? matching[0] : undefined;
 }
 
 function approvalScopeForButton(action, button) {
   if (action !== "approve") return undefined;
+  if (state.activeRuntime === "codex") return "once";
   return button?.dataset?.controlLabel === "OK" ? "session" : "once";
 }
 
 function approvalDecisionForButton(action, button) {
+  if (state.activeRuntime === "codex") {
+    if (action === "approve") return "accept";
+    if (action === "reject") return "decline";
+  }
   if (action === "approve") return button?.dataset?.controlLabel === "OK" ? "acceptForSession" : "accept";
   if (action === "reject") return button?.dataset?.controlLabel === "NO" ? "cancel" : "decline";
   return undefined;
@@ -1114,6 +1325,13 @@ function approvalDecisionForButton(action, button) {
 
 async function sendPrompt(button) {
   if (state.promptSending) return false;
+  if (state.selecting) return false;
+  const origin = displayedDraft;
+  showTargetDraft();
+  if (origin && origin !== displayedDraft) {
+    addLocalEvent(state.activeRuntime, "runtime.error", "Target changed. Review the draft.");
+    return false;
+  }
 
   const source = state.activeRuntime;
   const draft = el.promptInput.value;
@@ -1125,6 +1343,7 @@ async function sendPrompt(button) {
     return false;
   }
 
+  drafts.delete(displayedDraft);
   state.promptSending = true;
   setPromptSendingState(button, true);
   el.promptInput.value = "";
@@ -1138,6 +1357,7 @@ async function sendPrompt(button) {
   const pendingKey = primePendingStream(source, content);
   state.promptRequestSequence += 1;
   const requestId = `${state.clientId}:${Date.now()}:${state.promptRequestSequence}`;
+  if (source === "codex") state.codexPendingRequestId = requestId;
   el.promptStrip.classList.add("is-sending");
   let sent = false;
   try {
@@ -1150,6 +1370,7 @@ async function sendPrompt(button) {
           surface: source === "codex" ? state.codexSurfaceMode : undefined,
           conversationId: selectedConversationIdFor(source),
           resumeLast: shouldResumeCurrent(source, "send"),
+          clientId: state.clientId,
           asyncAck: true,
           requestId
         });
@@ -1170,7 +1391,9 @@ async function sendPrompt(button) {
         sent = true;
         return true;
       } catch (error) {
-        if (!el.promptInput.value.trim()) el.promptInput.value = draft;
+        if (source === "codex" && state.codexPendingRequestId === requestId) state.codexPendingRequestId = undefined;
+        if (origin && origin !== displayedDraft) drafts.set(origin, draft);
+        else if (!el.promptInput.value.trim()) el.promptInput.value = draft;
         el.promptStrip.classList.toggle("has-input", Boolean(el.promptInput.value.trim()));
         updatePromptPreview();
         resizePromptInput();
@@ -1243,7 +1466,7 @@ function signalDetailForAction(action) {
 }
 
 function keepsRuntimeWorking(action, source, payload = {}) {
-  if (action === "new-task" && source === "hermes" && !payload.prompt) return false;
+  if (action === "new-task" && !payload.prompt) return false;
   return ["continue", "new-task", "approve"].includes(action);
 }
 
@@ -1251,10 +1474,17 @@ function shouldResumeCurrent(source, action) {
   if (source !== "codex") return false;
   if (action === "new-task") return false;
   if (action === "continue") return true;
+  if (state.codexSurfaceMode === "cli") return Boolean(selectedConversationIdFor("codex"));
   return state.codexSessionMode === "current";
 }
 
 function selectedConversationIdFor(source) {
+  if (source === "codex" && state.codexNewTaskPending) return undefined;
+  if (source !== state.activeRuntime) return state.selectionBySource[source];
+  if (source === "codex" && state.codexSurfaceMode === "cli") {
+    const id = state.selectedConversationId;
+    return /^codex:[0-9a-f-]{36}$/i.test(id || "") ? id : undefined;
+  }
   if (source === "codex"
     && state.codexSurfaceMode === "desktop"
     && String(state.selectedConversationId || "").startsWith("codex:desktop:")) {
@@ -1271,6 +1501,17 @@ function selectedConversationIdFor(source) {
 }
 
 async function afterAction(action) {
+  // SSE delivers progress, approvals and the confirmed thread ID. Avoid
+  // rebuilding the full dashboard for every tap while it is connected.
+  if (link.open) {
+    if (action === "sessions") return refreshSection("sessions", { force:true });
+    if (action === "events") return refreshSection("events");
+    if (action === "models" || action === "agents") return refreshSection("agents");
+    if (action === "approve" || action === "reject") return refreshSection("approvals", { force:true });
+    if (action === "status" || action === "workspace") return refreshRuntimes({ force:true });
+    if (action === "new-task" && state.activeRuntime === "codex") return;
+    if (state.activeRuntime === "codex") return refreshSection("tasks");
+  }
   const sections = new Set();
 
   if (["new-task", "continue", "stop", "kanban", "send"].includes(action)) {
@@ -1281,7 +1522,7 @@ async function afterAction(action) {
     focusSection("agents", state.activeRuntime);
     sections.add("agents");
   }
-  if (["sessions", "send", "new-task"].includes(action)) {
+  if (["sessions", "send", "new-task", "approve", "reject"].includes(action)) {
     focusSection("sessions", state.activeRuntime);
     sections.add("sessions");
   }
@@ -1297,10 +1538,56 @@ async function afterAction(action) {
   ]);
 }
 
+function mergeSessions(previous, next, failed) {
+  const kept = (previous || []).filter(item => failed.includes(item.source)
+    && !next.some(entry => entry.source === item.source && entry.id === item.id));
+  return [...next, ...kept];
+}
+
+function connectionLabel(status, now) {
+  if (!status.open) return "LINK";
+  if (!status.lastOk) return "SYNC";
+  if (status.failed || now - status.lastOk > 15000) return "STALE";
+  return status.partial.length ? "PARTIAL" : "LIVE";
+}
+
+function renderDiagnostics() {
+  const panel = document.getElementById("linkDetails");
+  if (!panel?.open) return;
+  const codex = state.runtimes.find(x => x.source === "codex");
+  const hermes = state.runtimes.find(x => x.source === "hermes");
+  const desktop = codex?.details?.surfaces?.desktop;
+  const selected = selectedConversationIdFor("codex");
+  const rows = [
+    ["Deck",connectionLabel(link,Date.now())],
+    ["Stream",link.open ? "CONNECTED" : "RECONNECTING"],
+    ["Codex",codex ? state.codexSurfaceMode.toUpperCase()+" / "+codex.status : "OFF"],
+    ["Hermes",hermes?.status || "OFF"],
+    ["Sessions",link.partial.length ? "LAST KNOWN / "+link.partial.join(", ") : "OK"]
+  ];
+  if (state.codexSurfaceMode === "desktop") {
+    rows.push(["Desktop CDP",desktop?.connected ? "CONNECTED" : "OFFLINE"],
+      ["Micro",desktop?.micro?.ready ? desktop.micro.mechanism || "READY" : "UNAVAILABLE"],
+      ["Thread",!desktop?.visibleThread || !selected ? "—" : selected === "codex:desktop:" + desktop.visibleThread ? "MATCH" : "CHANGED"]);
+  }
+  panel.querySelector("dl").innerHTML=rows.map(([key,value]) =>
+    "<dt>" + key + "</dt><dd>" + escapeHtml(value) + "</dd>").join("");
+}
+
 function connectEvents() {
+  const dialog = document.getElementById("linkDetails");
+  document.getElementById("showLink").onclick = () => { dialog.showModal(); renderDiagnostics(); };
+  const retry = dialog.querySelector("[data-retry]");
+  retry.onclick = async () => {
+    retry.disabled = true;
+    try { await refreshAll({ force:true, manual:true }); }
+    finally { retry.disabled = false; renderDiagnostics(); }
+  };
   const stream = new EventSource("/events");
   stream.onmessage = handleStreamEvent;
   stream.onopen = () => {
+    link.open = true;
+    link.lastOk = 0;
     setLed("live", "LIVE");
     refreshAll({ force: true }).catch((error) => {
       addLocalEvent(state.activeRuntime, "runtime.error", error.message);
@@ -1324,7 +1611,7 @@ function connectEvents() {
     "worker.updated",
     "system.metric.sampled"
   ].forEach((type) => stream.addEventListener(type, handleStreamEvent));
-  stream.onerror = () => setLed("error", "LINK");
+  stream.onerror = () => { link.open = false; setLed("error", "LINK"); };
   window.addEventListener("online", refreshAfterResume);
   window.addEventListener("pageshow", refreshAfterResume);
   document.addEventListener("visibilitychange", () => {
@@ -1342,9 +1629,46 @@ function refreshAfterResume() {
   }, 120);
 }
 
+function bindSubmittedSession(event) {
+  const payload = event.payload;
+  if (event.source !== "codex" || state.activeRuntime !== "codex"
+    || !payload?.requestId || payload.requestId !== state.codexPendingRequestId
+    || payload.clientId !== state.clientId || payload.surface !== state.codexSurfaceMode) return;
+  const desktop = payload.surface === "desktop";
+  if (desktop ? (event.type !== "conversation.message.created" || payload.role !== "user")
+    : event.type !== "conversation.created") return;
+  const id = event.conversationId;
+  if (!payload.threadId || id !== (desktop ? "codex:desktop:" : "codex:") + payload.threadId) return;
+  state.codexPendingRequestId = undefined;
+  state.codexNewTaskPending = false;
+  state.selectedConversationId = id;
+  state.codexSessionMode = "current";
+  el.streamPanel.dataset.focusTaskId = "";
+  el.streamPanel.dataset.focusConversationId = id;
+  showTargetDraft();
+  refreshSubmittedSession(id).catch(error => addLocalEvent("codex", "runtime.error", error.message));
+}
+
+async function refreshSubmittedSession(id) {
+  for (const delay of [0,800,2000]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    const reading = state.sectionRefreshPromises.sessions;
+    if (reading) await reading.catch(() => {});
+    if (state.activeRuntime !== "codex" || state.codexNewTaskPending || state.selectedConversationId !== id
+      || state.conversations.some(item => item.source === "codex" && item.id === id)) return;
+    await refreshSection("sessions", { force: true });
+  }
+}
+
 function handleStreamEvent(message) {
   if (!message.data) return;
-  const event = JSON.parse(message.data);
+  let event;
+  try { event = JSON.parse(message.data); } catch { return; }
+  bindSubmittedSession(event);
+  if (["approval.requested","approval.resolved"].includes(event.type)) {
+    refreshSection("approvals", {force:true}).catch(error => addLocalEvent(event.source, "runtime.error", error.message));
+  }
+  if (event.id && state.events.some(item => item.id === event.id)) return;
   ingestStreamEvent(event);
   applyRuntimeActivityFromEvent(event);
   applyTaskStateFromEvent(event);
@@ -1608,7 +1932,8 @@ function renderSessions() {
   const source = state.sectionFilters.sessions;
   const conversations = state.conversations.filter((conversation) => conversation.source === source);
   const activeId = selectedConversationIdFor(source);
-  if (!state.selectedConversationId && activeId) state.selectedConversationId = activeId;
+  if (source === state.activeRuntime && !state.selectedConversationId && activeId) state.selectedConversationId = activeId;
+  renderTarget();
   el.sessionsList.innerHTML = conversations.map((conversation) => `
     <button class="row session-row${conversation.id === activeId ? " is-selected" : ""}" type="button"
       data-conversation-id="${escapeHtml(conversation.id)}"
@@ -1821,15 +2146,38 @@ function renderTaskCompletionIndicator() {
   state.lastCompletionBadgeCount = unreadCount;
 }
 
-function markTaskCompletionsRead(source) {
+function markTaskCompletionsRead(source, taskId) {
   let changed = false;
   state.completionNotices = state.completionNotices.map((notice) => {
-    if (!notice.unread || notice.source !== source) return notice;
+    if (!notice.unread || notice.source !== source || notice.taskId !== taskId) return notice;
     changed = true;
     return { ...notice, unread: false };
   });
   if (changed) persistCompletionNotices();
   renderTaskCompletionIndicator();
+}
+
+function notificationTarget(params, items) {
+  const id = params.get("task"), source = params.get("source");
+  if (params.get("notification") !== "task" || !id || !["codex","hermes"].includes(source)) return;
+  return items.find(item => item.source === source && (item.taskId || item.id) === id);
+}
+
+function showNotificationResult() {
+  const url = new URL(location.href);
+  if (url.searchParams.get("notification") !== "task") return;
+  const match = notificationTarget(url.searchParams, [...state.tasks, ...state.completionNotices]);
+  const taskId = match?.taskId || match?.id;
+  const notice = state.completionNotices.find(item => item.source === match?.source && item.taskId === taskId);
+  const stream = state.streams.find(item => item.source === match?.source && item.taskId === taskId);
+  const output = match && (notice?.output || match.metadata?.observedAssistantText || stream?.text || notice?.summary);
+  const dialog = document.getElementById("noticeResult");
+  dialog.querySelector("h2").textContent = match?.title || "Task notification";
+  dialog.querySelector("pre").textContent = output || "Response unavailable. Check task history.";
+  dialog.showModal();
+  if (output) markTaskCompletionsRead(match.source, taskId);
+  for (const name of ["source","task","notification"]) url.searchParams.delete(name);
+  history.replaceState(history.state,"",url);
 }
 
 function openTaskResponse(row) {
@@ -1839,7 +2187,7 @@ function openTaskResponse(row) {
   pulseHaptic(8);
   if (source !== state.activeRuntime) setActiveRuntime(source);
   ensureStoredTaskResponseStream(source, taskId, conversationId);
-  markTaskCompletionsRead(source);
+  markTaskCompletionsRead(source, taskId);
   closePremiumInspector();
   renderTasks();
   const panel = document.querySelector("[data-stream-panel]");
@@ -2119,6 +2467,11 @@ function signalLabelForEvent(event) {
 }
 
 function setLed(stateName, label) {
+  if (label === "LIVE") {
+    label = connectionLabel(link, Date.now());
+    if (label !== "LIVE") stateName = label === "SYNC" ? "boot" : "error";
+  }
+  renderDiagnostics();
   el.systemLed.dataset.state = stateName;
   el.systemLed.querySelector("strong").textContent = label;
 }
@@ -2158,30 +2511,32 @@ async function postJson(url, body) {
 }
 
 async function ensureControlSession() {
-  let token = "";
-  try {
-    token = window.localStorage.getItem("hermes_control_auth_token_v1") || "";
-  } catch {
-    // Storage is optional; a one-time prompt still works.
+  // The server already supplies a same-origin HttpOnly session cookie.
+  // Never persist the operator token in script-readable storage.
+  const key = "hermes_control_auth_token_v1";
+  try { window.localStorage.removeItem(key); } catch { /* optional storage */ }
+  const health = await fetch("/healthz", { cache:"no-store", credentials:"same-origin" });
+  if (health.ok) {
+    hideAuthOverlay();
+    return;
   }
+  if (health.status !== 401) throw new Error("Cannot check the control session. Reload after checking the server.");
+  let error = "";
   while (true) {
-    if (!token) token = await requestControlToken();
+    const token = await requestControlToken(error);
     if (!token) throw new Error("Control token required.");
-
+    if (el.authTokenInput) el.authTokenInput.value = "";
     const response = await fetch("/api/auth/session", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "same-origin",
-      body: JSON.stringify({ token })
+      method:"POST",
+      headers:{ "Content-Type":"application/json" },
+      credentials:"same-origin",
+      body:JSON.stringify({token})
     });
     if (response.ok) {
-      try { window.localStorage.setItem("hermes_control_auth_token_v1", token); } catch { /* optional */ }
       hideAuthOverlay();
       return;
     }
-
-    try { window.localStorage.removeItem("hermes_control_auth_token_v1"); } catch { /* optional */ }
-    token = await requestControlToken("Invalid Hermes Control token.");
+    error = response.status === 401 ? "Invalid Hermes Control token." : "Login failed. Check the server.";
   }
 }
 
@@ -2466,7 +2821,7 @@ function applyRuntimeActivityFromEvent(event) {
       event.source,
       failed ? "error" : "done",
       failed ? "ERROR" : eventStatus === "idle" ? "READY" : "DONE",
-      eventSummary(event),
+      eventStatus === "idle" ? "connected" : eventSummary(event),
       { unread: failed }
     );
     setRuntimeActivity(event.source, failed ? "error" : "connected");
@@ -2752,16 +3107,8 @@ function rekeyPendingStream(pendingKey, message) {
 }
 
 function readOrCreateControlClientId() {
-  const key = "hermes_control_client_id_v1";
-  try {
-    const stored = window.localStorage.getItem(key);
-    if (stored) return stored;
-    const created = globalThis.crypto?.randomUUID?.() || `client-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    window.localStorage.setItem(key, created);
-    return created;
-  } catch {
-    return `client-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  }
+  // Requests and pending Desktop drafts belong to this page, not every tab.
+  return globalThis.crypto?.randomUUID?.() || "client-" + Date.now() + "-" + Math.random().toString(16).slice(2);
 }
 
 function markPendingStreamFailed(pendingKey, message) {
@@ -3052,7 +3399,11 @@ function revealStreamWhenUseful(stream, event) {
 }
 
 function streamDisplayText(stream) {
-  if (stream.status === "waiting") return "APPROVAL REQUIRED - TAP ALLOW OR DENY";
+  if (stream.status === "waiting") {
+    const queued = state.approvals.some(a => a.source === stream.source && a.status === "pending"
+      && a.taskId && a.taskId === stream.taskId && awaitingGatewayAck(a));
+    return queued ? "WAITING FOR HERMES ACK" : "APPROVAL REQUIRED - TAP ALLOW OR DENY";
+  }
   if (stream.status === "cancelled") return "Task cancelled.";
   if (stream.error) return stream.error;
   if (stream.text) return stream.text;
@@ -3310,6 +3661,7 @@ function clamp(value, min, max) {
 }
 
 function hydrateFromCache() {
+  state.completionNotices = readStoredCompletionNotices();
   state.runtimes = readCache("runtimes", []);
   state.agents = readCache("agents", []);
   state.tasks = readCache("tasks", []);

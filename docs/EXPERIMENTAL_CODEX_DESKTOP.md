@@ -7,12 +7,17 @@ protections do not make the renderer contract stable; repeat physical E2E
 checks after every Codex Desktop update. See
 `CODEX_UPDATE_HARDENING.md` and `PATCH_05_EXPERIMENTAL_DESKTOP.md`.
 
-The current compatibility follow-up reflects contracts observed through Codex
-Desktop MSIX `26.1016.6573.0` (app version `26.1016.51333`). It uses the
-registered `CODEX` / `composer.submit` command path, supports both split
-`app-initial` / `app-shared` and inline Micro persistence layouts, and keeps
-fixture coverage for the 26.930, 26.1007, and 26.1016 command dispatchers.
-Treat this as a tested snapshot, not a compatibility guarantee.
+The current compatibility follow-up reflects full guarded checks through Codex
+Desktop MSIX `26.1103.4239.0` (app version `26.1103.32239`). It uses the
+registered `CODEX` / `composer.submit` command path, supports split
+`app-initial` / `app-shared`, inline Micro persistence, and the later numeric
+webpack runtime, and keeps synthetic fixture coverage for the 26.930, 26.1007,
+26.1016, 26.1023, and 26.1103 renderer shapes. Treat this as a tested snapshot,
+not a compatibility guarantee.
+
+Later Store packages may place renderer files in a separate `webview.asar`.
+Read-only marker discovery in such a package is useful diagnosis, but does not
+replace a guarded physical session, prompt, STOP, approval, and reasoning test.
 
 Background lifecycle correlation also reads the requested thread instead of
 assuming that the newest session is the controlled one. This preserves RUN,
@@ -46,12 +51,29 @@ automation. Codex CLI is the supported default surface in Hermes Control.
 - Enabling the add-on selects Desktop as the Codex surface for this server
   process. Disable it and restart Hermes Control to return to CLI-first mode.
 
+## Native Micro on newer builds
+
+For the optional Windows add-on, use Node.js 22 or newer with a global WebSocket implementation. Check it with `node -p "typeof WebSocket"`. The expected result is `function`.
+
+The public bridge now recognizes native Micro service calls introduced after the older event-bus builds. Tests cover two dispatcher shapes observed on 26.1209 and 26.1218, including a wrapped keyboard command and direct text insertion. A connected debugging socket alone does not establish that keyboard input works.
+
+The 26.1218.6710.0 review used the installed web assets and a controlled renderer. It did not certify an authenticated Desktop installation. Before relying on any build, use a disposable, non-sensitive chat and check all of the following.
+
+1. Start the app using the instructions below. Keep the debugging interface on loopback. Never share the discovery result or forward this port to the phone.
+2. In the authenticated deck, wait for the connection indicator. The Desktop surface in the runtimes response should show a ready Micro service. A physical keyboard need not be detected.
+3. Select the disposable chat. Send a unique word and check the actual reply in that chat. Check RUN with a prepared draft and STOP with a harmless long response.
+4. Use NEW, then TASK, and verify that each first message creates a separate chat. A different active thread, multiple editors or a pre-existing draft must block the new submission.
+5. Check decisions only on a harmless test request. If more than one approval card is visible, resolve the ambiguity in the app first.
+
+If any check fails, disable the experimental flag and restart only Hermes Control. Do not retry an uncertain send before checking the conversation, since it may already exist.
+
+
 ## Requirements
 
 - Windows;
 - Codex Desktop installed and authenticated by the user;
 - a user-managed Codex Desktop instance exposing CDP on loopback;
-- Node.js 20 or newer;
+- Node.js 22 or newer with global WebSocket support;
 - a strong `CONTROL_AUTH_TOKEN` and the same trusted-network protections as the
   CLI-first server.
 
@@ -80,23 +102,28 @@ Open Codex Desktop normally and sign in once, then exit it completely,
 including its tray icon. CDP launch flags are only reliable when no existing
 Codex Desktop process is re-used.
 
-Run this in a regular PowerShell window. It resolves the Microsoft Store/MSIX
+Run this in a fresh Windows PowerShell window. Use the same window for both steps. It resolves the Microsoft Store/MSIX
 application identity and uses packaged activation so the process keeps its
 identity. It never terminates the application automatically:
 
 ```powershell
-if (Get-Process ChatGPT -ErrorAction SilentlyContinue) {
-  throw "Exit Codex Desktop completely, including its tray icon, then retry."
-}
-
 $package = Get-AppxPackage -Name "OpenAI.Codex" -ErrorAction Stop |
   Sort-Object Version -Descending |
   Select-Object -First 1
+if (-not $package) { throw "Install the Codex Desktop MSIX package first." }
 [xml]$manifest = Get-Content -LiteralPath (Join-Path $package.InstallLocation "AppxManifest.xml") -Raw
 $ns = [Xml.XmlNamespaceManager]::new($manifest.NameTable)
 $ns.AddNamespace("m", $manifest.DocumentElement.NamespaceURI)
 $app = $manifest.SelectSingleNode('/m:Package/m:Applications/m:Application[@Id="App"]', $ns)
 if (-not $app) { throw "Codex Desktop AppUserModelId was not found." }
+$exeName = [IO.Path]::GetFileNameWithoutExtension($app.Executable)
+if (-not $exeName) { throw "Missing application executable." }
+$active = Get-Process -Name $exeName -ErrorAction SilentlyContinue | Where-Object {
+  -not $_.Path -or $_.Path.StartsWith(($package.InstallLocation + "\"), [StringComparison]::OrdinalIgnoreCase)
+}
+if ($active) { throw "Exit Codex Desktop completely, including its tray icon, then retry." }
+$listeners = Get-NetTCPConnection -State Listen -ErrorAction Stop
+if ($listeners | Where-Object LocalPort -eq 4248) { throw "Port 4248 is in use. Leave the existing service alone." }
 $appUserModelId = "$($package.PackageFamilyName)!$($app.Id)"
 
 Add-Type -TypeDefinition @'
@@ -124,11 +151,11 @@ public static class CodexPackageActivation {
 }
 '@
 
-$pid = [CodexPackageActivation]::Start(
+$codexProcessId = [CodexPackageActivation]::Start(
   $appUserModelId,
   "--remote-debugging-address=127.0.0.1 --remote-debugging-port=4248"
 )
-Write-Host "Codex Desktop package activation PID: $pid"
+Write-Host "Codex Desktop package activation PID: $codexProcessId"
 ```
 
 The command only starts the new CDP-enabled process after confirming that the
@@ -137,10 +164,21 @@ old process is gone.
 Verify that CDP is available only on loopback:
 
 ```powershell
+$listeners = @(Get-NetTCPConnection -State Listen -LocalPort 4248 -ErrorAction Stop)
+if (-not $listeners.Count) { throw "Wait for Codex Desktop to finish starting." }
+foreach ($listener in $listeners) {
+  $owner = Get-Process -Id $listener.OwningProcess -ErrorAction Stop
+  if ($listener.LocalAddress -ne "127.0.0.1" -or -not $owner.Path -or
+      -not $owner.Path.StartsWith(($package.InstallLocation + "\"), [StringComparison]::OrdinalIgnoreCase)) {
+    throw "Unexpected listener. Do not connect."
+  }
+}
 $targets = Invoke-RestMethod -Uri "http://127.0.0.1:4248/json/list" -TimeoutSec 3
-$targets |
-  Where-Object { $_.type -eq "page" -and $_.url -like "app://*" } |
-  Select-Object title, url, webSocketDebuggerUrl
+$pages = @($targets | Where-Object {
+  $_.type -eq "page" -and $_.url -like "app://*" -and $_.webSocketDebuggerUrl
+})
+if (-not $pages.Count) { throw "No Codex renderer found." }
+Write-Host "Codex loopback renderer found. Check Micro in the panel next."
 ```
 
 At least one `app://` page with a `webSocketDebuggerUrl` must be returned. Do
@@ -161,14 +199,14 @@ CODEX_EXPERIMENTAL_DESKTOP_STATE_FILE=
 
 Restart Hermes Control after changing the flag. Check `/healthz` and
 `/api/runtimes`; the Codex runtime should report `surface: desktop`,
-`experimental: true`, and a connected Desktop surface. If it does not, disable
+`experimental: true`, and a connected Desktop surface with Micro ready. Run `npm run audit` from the repository root to verify the configured runtimes. If the check fails, disable
 the flag and return to CLI mode.
 
 The complete startup order is:
 
 1. Fully exit any existing Codex Desktop process.
 2. Start Codex Desktop with the loopback CDP PowerShell command above.
-3. Confirm `http://127.0.0.1:4248/json/list` returns an `app://` target.
+3. Use the second block above to confirm the listener address, owner and renderer.
 4. Set the experimental environment values in the local `.env`.
 5. Start Hermes Control with `npm start`.
 6. Sign in to the PWA and confirm the Codex runtime reports the Desktop surface.
@@ -184,6 +222,12 @@ add-on can observe the visible task state, list visible sessions, submit a
 prompt, stop the visible run, resolve the visible approval, and adjust reasoning
 effort. All operations are best-effort and verify observable state before
 reporting success.
+
+Newer renderer builds can expose numeric webpack/Rspack chunks instead of the
+older named ESM assets. The bridge discovers one runtime, one Micro detection
+module, one command bridge, and one native event bus by stable functional
+markers. Missing or ambiguous contracts fail closed; numeric and minified
+module IDs are never hard-coded.
 
 The agent lane displays the observed model and reasoning as read-only text. It
 does not provide a model-selection action. RUN and targeted PROMPT wait for the

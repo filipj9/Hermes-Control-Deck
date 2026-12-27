@@ -15,7 +15,7 @@ Configuration is read from `.env` and process environment. Never commit `.env`.
 | `CONTROL_WEB_PUSH_SUBJECT` | with Web Push | HTTPS or `mailto:` VAPID contact URI |
 | `CONTROL_WEB_PUSH_STATE_FILE` | no | local subscription-state path |
 | `CONTROL_MAX_BODY_BYTES` | no | request body cap |
-| `CONTROL_RATE_LIMIT_MAX` | no | requests per rate window and source |
+| `CONTROL_RATE_LIMIT_MAX` | no | requests per rate window and source. Up to three slots are reserved for actions during authenticated polling |
 | `HERMES_BASE_URL` | yes when enabled | user-owned Hermes WebUI URL |
 | `HERMES_HEALTH_TIMEOUT_MS` | no | bounded health probe timeout; default 1500 ms |
 | `HERMES_PASSWORD` | yes for password auth | kept in process memory only |

@@ -1,3 +1,4 @@
+import { createSnapshotCache } from "./infrastructure/SnapshotCache.mjs";
 import http from "node:http";
 import net from "node:net";
 import fs from "node:fs";
@@ -37,7 +38,7 @@ const hermesTuiRelay = new HermesTuiRelay(config.hermes.relay, {
   logger: (level, message) => (level === "warning" ? console.warn(message) : console.log(message))
 });
 const registry = new RuntimeRegistry();
-const adapterCache = new Map();
+const adapterCache = createSnapshotCache();
 const rateBuckets = new Map();
 const acceptedMessageRequests = new Map();
 const acceptedMessageRequestTtlMs = 5 * 60 * 1000;
@@ -494,23 +495,16 @@ function summarizeActionResult(result) {
   return { ok: true };
 }
 
-async function callEach(methodName, options = {}) {
-  const cacheKey = methodName;
-  const now = Date.now();
-  const cacheTtlMs = options.cacheTtlMs ?? config.server.cacheTtlMs;
-  const cached = adapterCache.get(cacheKey);
-
-  if (!options.forceRefresh && cached && cached.expiresAt > now) {
-    return {
-      ...cached.data,
-      cached: true,
-      phase: "warm",
-      cacheAgeMs: now - cached.savedAt
-    };
-  }
-
-  const startedAt = Date.now();
+function callEach(methodName, options = {}) {
   const deadlineMs = options.deadlineMs ?? config.server.adapterDeadlineMs;
+  const ttl = options.cacheTtlMs ?? config.server.cacheTtlMs;
+  return adapterCache.read(methodName + "/" + deadlineMs,
+    { ttl, force: options.forceRefresh },
+    () => collectSnapshot(methodName, deadlineMs));
+}
+
+async function collectSnapshot(methodName, deadlineMs) {
+  const startedAt = Date.now();
   const results = await Promise.all(registry.all().map(async (adapter) => {
     try {
       const value = await withDeadline(
@@ -545,19 +539,7 @@ async function callEach(methodName, options = {}) {
     }
   }
 
-  const data = {
-    items,
-    errors,
-    cached: false,
-    phase: "cold",
-    durationMs: Date.now() - startedAt
-  };
-  adapterCache.set(cacheKey, {
-    data,
-    savedAt: Date.now(),
-    expiresAt: now + cacheTtlMs
-  });
-  return data;
+  return { items, errors, cached:false, phase:"cold", durationMs:Date.now()-startedAt };
 }
 
 function withDeadline(promise, deadlineMs, message) {
@@ -800,11 +782,16 @@ function delay(ms) {
 function allowRate(request) {
   const key = request.socket.remoteAddress || "unknown";
   const now = Date.now();
-  const current = rateBuckets.get(key);
+  let current = rateBuckets.get(key);
   if (!current || now - current.startedAt >= config.server.rateLimitWindowMs) {
-    rateBuckets.set(key, { startedAt: now, count: 1 });
-    return true;
+    current = {startedAt: now, count: 0};
+    rateBuckets.set(key, current);
   }
-  current.count += 1;
-  return current.count <= config.server.rateLimitMax;
+  // Polling must leave room for authenticated actions such as STOP.
+  // Never exceed the configured total, even if every request is a POST.
+  const limit = config.server.rateLimitMax;
+  const reserve = Math.min(3, Math.floor(limit / 10));
+  if (current.count >= limit - (request.method === "POST" ? 0 : reserve)) return false;
+  current.count++;
+  return true;
 }

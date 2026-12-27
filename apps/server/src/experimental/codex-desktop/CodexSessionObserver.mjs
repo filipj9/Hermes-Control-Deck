@@ -362,8 +362,19 @@ export class CodexSessionObserver {
 function isApprovalToolCall(payload = {}) {
   const rawInput = payload.input ?? payload.arguments ?? "";
   const input = typeof rawInput === "string" ? rawInput : JSON.stringify(rawInput);
-  const escalatedCommand = /["']sandbox_permissions["']\s*:\s*["']require_escalated["']/.test(input)
-    && /["']justification["']\s*:/.test(input);
+  // Codex emits both JSON arguments and JS object literals in tools.exec_command.
+  // Ignore comments and quoted command bodies; never run text from the session log.
+  const fields = input.includes("require_escalated") ? input.replace(
+    /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g,
+    (token) => {
+      if (token.startsWith("/")) return " ";
+      const literal = token.slice(1, -1);
+      return ["sandbox_permissions", "justification", "require_escalated"].includes(literal)
+        ? '"' + literal + '"' : '""';
+    }
+  ) : "";
+  const escalatedCommand = /[{,]\s*(?:"sandbox_permissions"|sandbox_permissions)\s*:\s*"require_escalated"\s*[,}]/.test(fields)
+    && /[{,]\s*(?:"justification"|justification)\s*:/.test(fields);
   const permissionRequest = /\btools\.request_permissions\s*\(/.test(input)
     && /\bpermissions\s*:/.test(input);
   return escalatedCommand || permissionRequest;
