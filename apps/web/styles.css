@@ -11279,3 +11279,16 @@ html[data-theme="violet"] body.premium-violet-active .auth-submit {
 #linkDetails form { display:flex; gap:12px; }
 #linkDetails button { color:#17241f; background:#eff5f1; padding:12px 18px; border:1px solid #adbbb3; border-radius:10px; }
 #linkDetails [data-retry] { background:#175840; color:white; }
+
+.prompt-shortcuts { display:flex; gap:8px; padding:4px 0; min-width:0; }
+.prompt-shortcuts select,.prompt-shortcuts button,#noticeResult button {
+  min-width:0; max-width:100%; min-height:40px; border:1px solid #bec9c3;
+  color:#182f25; background:white; padding:6px 10px; border-radius:10px; font:500 14px system-ui,sans-serif;
+}
+.prompt-shortcuts select { flex:1; }
+#noticeResult { width:min(580px,92vw); max-height:80vh; border:1px solid #bec9c3; border-radius:14px; padding:18px; color:#162c21; background:#fff; }
+#noticeResult::backdrop { background:#15302277; }
+#noticeResult pre, #noticeResult h2 { white-space:pre-wrap; overflow-wrap:anywhere; }
+#noticeResult pre { max-height:51vh; overflow:auto; }
+
+html[data-theme="violet"] body.premium-violet-active .premium-agent-panel { margin-bottom:0; }

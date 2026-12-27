@@ -1,4 +1,4 @@
-const CACHE_NAME = "hermes-control-clean-shell-v2";
+const CACHE_NAME = "hermes-control-clean-shell-v3";
 const CORE_ASSETS = [
   "/",
   "/index.html",

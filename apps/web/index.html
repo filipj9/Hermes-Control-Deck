@@ -362,6 +362,15 @@
           <button class="premium-close" type="button" data-prompt-close aria-label="Close prompt">×</button>
         </header>
         <div class="premium-prompt-runtime" id="premiumPromptRuntimeTabs"></div>
+        <div class="prompt-shortcuts">
+          <select id="promptPresets" aria-label="Insert a prompt template">
+            <option value="">Insert template…</option>
+            <option value="Review the changes without editing files. Prioritize issues and explain their impact.">Code review</option>
+            <option value="Summarize what changed, how it was verified and what remains.">Handoff</option>
+            <option value="Compare the two versions and list the user-visible differences.">Compare</option>
+          </select>
+          <button type="button" id="rememberDraft" title="Keep this prompt until the page reloads">Save for now</button>
+        </div>
         <section class="premium-prompt-strip" aria-label="Command input">
           <div class="premium-prompt-shell">
             <span class="premium-prompt-prefix">&gt;</span>
@@ -413,5 +422,8 @@
     </div>
 
     <script type="module" src="/app.js?v=74"></script>
+      <dialog id="noticeResult" aria-label="Task response">
+      <h2>Task response</h2><pre></pre><form method="dialog"><button>Close</button></form>
+    </dialog>
   </body>
 </html>

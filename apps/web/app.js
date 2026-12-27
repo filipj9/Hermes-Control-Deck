@@ -26,7 +26,7 @@ const state = {
   tasks: [],
   conversations: [],
   approvals: [],
-  completionNotices: readStoredCompletionNotices(),
+  completionNotices: [],
   lastCompletionBadgeCount: 0,
   push: {
     serverEnabled: false,
@@ -257,7 +257,6 @@ async function boot() {
   document.body.classList.toggle("stage-mode", state.stageMode);
   renderHardwareDeck();
   renderStudioBoard();
-  hydrateFromCache();
   bindControls();
   bindPrompt();
   initTilt();
@@ -265,6 +264,7 @@ async function boot() {
   if (isVioletTheme()) {
     markAppReady(650);
     ensureControlSession().then(async () => {
+      hydrateFromCache();
       connectEvents();
       startLiveRefresh();
       await refreshAll();
@@ -278,6 +278,7 @@ async function boot() {
 
   try {
     await ensureControlSession();
+    hydrateFromCache();
     connectEvents();
     startLiveRefresh();
     await refreshAll();
@@ -740,6 +741,23 @@ function bindControls() {
 }
 
 function bindPrompt() {
+  const list = document.getElementById("promptPresets");
+  const save = document.getElementById("rememberDraft");
+  list.onchange = () => {
+    const text = list.value;
+    list.selectedIndex = 0;
+    if (!text) return;
+    const field = el.promptInput;
+    field.setRangeText(text, field.selectionStart, field.selectionEnd, "end");
+    field.dispatchEvent(new Event("input",{bubbles:true}));
+    field.focus();
+  };
+  save.onclick = () => {
+    const text = el.promptInput.value.trim();
+    if (!text || [...list.options].some(option => option.value === text)) return;
+    if (list.options.length >= 12) list.remove(4);
+    list.add(new Option("★ " + text.slice(0,40), text));
+  };
   if (!el.promptInput || !el.promptStrip) return;
   el.promptInput.addEventListener("input", () => {
     el.promptStrip.classList.toggle("has-input", Boolean(el.promptInput.value.trim()));
@@ -999,6 +1017,7 @@ async function performFullRefresh(options = {}) {
     refreshSection("events", options)
   ]);
   const failed = results.filter((result) => result.status === "rejected");
+  if (!failed.length) showNotificationResult();
   for (const result of failed) {
     addLocalEvent(state.activeRuntime, "runtime.error", result.reason?.message || "Refresh failed.");
   }
@@ -2116,15 +2135,38 @@ function renderTaskCompletionIndicator() {
   state.lastCompletionBadgeCount = unreadCount;
 }
 
-function markTaskCompletionsRead(source) {
+function markTaskCompletionsRead(source, taskId) {
   let changed = false;
   state.completionNotices = state.completionNotices.map((notice) => {
-    if (!notice.unread || notice.source !== source) return notice;
+    if (!notice.unread || notice.source !== source || notice.taskId !== taskId) return notice;
     changed = true;
     return { ...notice, unread: false };
   });
   if (changed) persistCompletionNotices();
   renderTaskCompletionIndicator();
+}
+
+function notificationTarget(params, items) {
+  const id = params.get("task"), source = params.get("source");
+  if (params.get("notification") !== "task" || !id || !["codex","hermes"].includes(source)) return;
+  return items.find(item => item.source === source && (item.taskId || item.id) === id);
+}
+
+function showNotificationResult() {
+  const url = new URL(location.href);
+  if (url.searchParams.get("notification") !== "task") return;
+  const match = notificationTarget(url.searchParams, [...state.tasks, ...state.completionNotices]);
+  const taskId = match?.taskId || match?.id;
+  const notice = state.completionNotices.find(item => item.source === match?.source && item.taskId === taskId);
+  const stream = state.streams.find(item => item.source === match?.source && item.taskId === taskId);
+  const output = match && (notice?.output || match.metadata?.observedAssistantText || stream?.text || notice?.summary);
+  const dialog = document.getElementById("noticeResult");
+  dialog.querySelector("h2").textContent = match?.title || "Task notification";
+  dialog.querySelector("pre").textContent = output || "Response unavailable. Check task history.";
+  dialog.showModal();
+  if (output) markTaskCompletionsRead(match.source, taskId);
+  for (const name of ["source","task","notification"]) url.searchParams.delete(name);
+  history.replaceState(history.state,"",url);
 }
 
 function openTaskResponse(row) {
@@ -2134,7 +2176,7 @@ function openTaskResponse(row) {
   pulseHaptic(8);
   if (source !== state.activeRuntime) setActiveRuntime(source);
   ensureStoredTaskResponseStream(source, taskId, conversationId);
-  markTaskCompletionsRead(source);
+  markTaskCompletionsRead(source, taskId);
   closePremiumInspector();
   renderTasks();
   const panel = document.querySelector("[data-stream-panel]");
@@ -2458,30 +2500,32 @@ async function postJson(url, body) {
 }
 
 async function ensureControlSession() {
-  let token = "";
-  try {
-    token = window.localStorage.getItem("hermes_control_auth_token_v1") || "";
-  } catch {
-    // Storage is optional; a one-time prompt still works.
+  // The server already supplies a same-origin HttpOnly session cookie.
+  // Never persist the operator token in script-readable storage.
+  const key = "hermes_control_auth_token_v1";
+  try { window.localStorage.removeItem(key); } catch { /* optional storage */ }
+  const health = await fetch("/healthz", { cache:"no-store", credentials:"same-origin" });
+  if (health.ok) {
+    hideAuthOverlay();
+    return;
   }
+  if (health.status !== 401) throw new Error("Cannot check the control session. Reload after checking the server.");
+  let error = "";
   while (true) {
-    if (!token) token = await requestControlToken();
+    const token = await requestControlToken(error);
     if (!token) throw new Error("Control token required.");
-
+    if (el.authTokenInput) el.authTokenInput.value = "";
     const response = await fetch("/api/auth/session", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "same-origin",
-      body: JSON.stringify({ token })
+      method:"POST",
+      headers:{ "Content-Type":"application/json" },
+      credentials:"same-origin",
+      body:JSON.stringify({token})
     });
     if (response.ok) {
-      try { window.localStorage.setItem("hermes_control_auth_token_v1", token); } catch { /* optional */ }
       hideAuthOverlay();
       return;
     }
-
-    try { window.localStorage.removeItem("hermes_control_auth_token_v1"); } catch { /* optional */ }
-    token = await requestControlToken("Invalid Hermes Control token.");
+    error = response.status === 401 ? "Invalid Hermes Control token." : "Login failed. Check the server.";
   }
 }
 
@@ -2766,7 +2810,7 @@ function applyRuntimeActivityFromEvent(event) {
       event.source,
       failed ? "error" : "done",
       failed ? "ERROR" : eventStatus === "idle" ? "READY" : "DONE",
-      eventSummary(event),
+      eventStatus === "idle" ? "connected" : eventSummary(event),
       { unread: failed }
     );
     setRuntimeActivity(event.source, failed ? "error" : "connected");
@@ -3606,6 +3650,7 @@ function clamp(value, min, max) {
 }
 
 function hydrateFromCache() {
+  state.completionNotices = readStoredCompletionNotices();
   state.runtimes = readCache("runtimes", []);
   state.agents = readCache("agents", []);
   state.tasks = readCache("tasks", []);
