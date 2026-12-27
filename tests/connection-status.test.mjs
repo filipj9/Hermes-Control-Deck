@@ -28,3 +28,16 @@ test("manual sync skips the cooldown without starting duplicate reads",async()=>
  assert.equal(runs,1);done();await Promise.all([a,b]);
  assert.equal(state.fullRefreshPromise,undefined);
 });
+
+test("read polling leaves capacity for authenticated commands inside the same limit",()=>{
+  const text=fs.readFileSync(new URL("../apps/server/src/server.mjs",import.meta.url),"utf8").replace(/\r\n/g,"\n");
+  const start=text.indexOf("function allowRate(");
+  const allow=vm.runInNewContext("("+text.slice(start,text.indexOf("\n}\n",start)+2)+")",
+    {rateBuckets:new Map(),config:{server:{rateLimitMax:20,rateLimitWindowMs:60000}}});
+  const read={method:"GET",socket:{remoteAddress:"fixture"}};
+  const action={...read,method:"POST"};
+  for(let i=0;i<18;i++)assert.equal(allow(read),true);
+  assert.equal(allow(read),false);
+  assert.equal(allow(action),true);assert.equal(allow(action),true);
+  assert.equal(allow(action),false);
+});

@@ -782,11 +782,16 @@ function delay(ms) {
 function allowRate(request) {
   const key = request.socket.remoteAddress || "unknown";
   const now = Date.now();
-  const current = rateBuckets.get(key);
+  let current = rateBuckets.get(key);
   if (!current || now - current.startedAt >= config.server.rateLimitWindowMs) {
-    rateBuckets.set(key, { startedAt: now, count: 1 });
-    return true;
+    current = {startedAt: now, count: 0};
+    rateBuckets.set(key, current);
   }
-  current.count += 1;
-  return current.count <= config.server.rateLimitMax;
+  // Polling must leave room for authenticated actions such as STOP.
+  // Never exceed the configured total, even if every request is a POST.
+  const limit = config.server.rateLimitMax;
+  const reserve = Math.min(3, Math.floor(limit / 10));
+  if (current.count >= limit - (request.method === "POST" ? 0 : reserve)) return false;
+  current.count++;
+  return true;
 }

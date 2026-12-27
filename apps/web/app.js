@@ -1501,6 +1501,17 @@ function selectedConversationIdFor(source) {
 }
 
 async function afterAction(action) {
+  // SSE delivers progress, approvals and the confirmed thread ID. Avoid
+  // rebuilding the full dashboard for every tap while it is connected.
+  if (link.open) {
+    if (action === "sessions") return refreshSection("sessions", { force:true });
+    if (action === "events") return refreshSection("events");
+    if (action === "models" || action === "agents") return refreshSection("agents");
+    if (action === "approve" || action === "reject") return refreshSection("approvals", { force:true });
+    if (action === "status" || action === "workspace") return refreshRuntimes({ force:true });
+    if (action === "new-task" && state.activeRuntime === "codex") return;
+    if (state.activeRuntime === "codex") return refreshSection("tasks");
+  }
   const sections = new Set();
 
   if (["new-task", "continue", "stop", "kanban", "send"].includes(action)) {
