@@ -82,6 +82,11 @@ does not install or modify Hermes Agent, Hermes WebUI, or Codex CLI.
 
 ## 3. Create the private local configuration
 
+Run `npm test` in a clean checkout before creating `.env`. The public release
+boundary test deliberately rejects a live configuration file. Keep your
+working configuration in place when updating and run the test suite in
+a separate clean copy.
+
 Copy the public template to `.env`.
 
 PowerShell:
@@ -194,15 +199,7 @@ runtime sections.
 
 ## 5. Verify the configuration before starting
 
-Run the syntax and automated tests:
-
-```text
-npm run check
-npm test
-```
-
-Both commands must finish successfully. These tests do not send a real prompt
-to your runtimes.
+Check the syntax of your installed copy with `npm run check`.
 
 Confirm that the private configuration is not tracked:
 
@@ -312,7 +309,6 @@ git status --short
 git pull --ff-only
 npm install
 npm run check
-npm test
 npm start
 ```
 
