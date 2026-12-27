@@ -257,7 +257,11 @@
 
     <main class="premium-shell" id="premiumShell" hidden>
       <header class="premium-frame-head">
-        <button class="premium-frame-button" type="button" data-action="status" data-control-label="STATUS" aria-label="Check status">×</button>
+        <button class="premium-frame-button" type="button" id="showLink" aria-label="Connection diagnostics" aria-haspopup="dialog">◎</button>
+        <dialog id="linkDetails" aria-label="Connection diagnostics">
+          <h2>Connections</h2><dl></dl>
+          <form method="dialog"><button type="button" data-retry>Sync</button><button>Close</button></form>
+        </dialog>
         <div class="premium-frame-title">Hermes Control</div>
         <button class="premium-frame-button" type="button" data-action="events" data-control-label="EVENTS" aria-label="Open events">•••</button>
       </header>

@@ -11271,3 +11271,11 @@ html[data-theme="violet"] body.premium-violet-active .auth-submit {
 #approvalCard[hidden] { display:none; }
 #approvalCard summary { cursor:pointer; font-weight:700; }
 #approvalCard p { white-space:pre-wrap; max-height:12em; overflow:auto; }
+
+#linkDetails { color:#17241f; background:#fff; border:1px solid #bec9c3; border-radius:16px; width:min(360px,92vw); max-height:80vh; overflow:auto; padding:20px; font:500 14px/1.5 system-ui,sans-serif; text-align:left; }
+#linkDetails::backdrop { background:#15302277; }
+#linkDetails dl { display:grid; grid-template-columns: auto minmax(0,1fr); gap:8px; }
+#linkDetails dd { text-align:right; margin:0; overflow-wrap:anywhere; }
+#linkDetails form { display:flex; gap:12px; }
+#linkDetails button { color:#17241f; background:#eff5f1; padding:12px 18px; border:1px solid #adbbb3; border-radius:10px; }
+#linkDetails [data-retry] { background:#175840; color:white; }

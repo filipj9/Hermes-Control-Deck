@@ -245,6 +245,7 @@ function mountPremiumViolet() {
   el.runtimeTabs = queryAll("#premiumAgentKeys [data-runtime]");
 }
 
+const link = { open:false, lastOk:0, failed:false, partial:[] };
 const drafts = new Map();
 let displayedDraft;
 
@@ -977,6 +978,17 @@ function setSectionFilter(section, source) {
 }
 
 async function refreshAll(options = {}) {
+  if (state.fullRefreshPromise) return state.fullRefreshPromise;
+  if (options.force && !options.manual && Date.now() - state.lastFullRefreshAt < 750) return;
+  state.fullRefreshPromise = performFullRefresh(options);
+  try { return await state.fullRefreshPromise; }
+  finally {
+    state.lastFullRefreshAt = Date.now();
+    state.fullRefreshPromise = undefined;
+  }
+}
+
+async function performFullRefresh(options = {}) {
   setLed("boot", "SYNC");
   const results = await Promise.allSettled([
     refreshRuntimes(options),
@@ -1019,6 +1031,8 @@ async function refreshRuntimes(options = {}) {
 
   state.runtimeRefreshPromise = (async () => {
     const data = await getJson(refreshUrl("/api/runtimes", options));
+    link.lastOk = Date.now();
+    link.failed = Boolean(data.errors?.length);
     state.runtimes = data.items || [];
     const codexRuntime = state.runtimes.find((runtime) => runtime.source === "codex");
     const codexSurface = String(
@@ -1046,7 +1060,11 @@ async function refreshRuntimes(options = {}) {
 
   try {
     return await state.runtimeRefreshPromise;
+  } catch (error) {
+    link.failed = true;
+    throw error;
   } finally {
+    setLed("live","LIVE");
     state.runtimeRefreshPromise = undefined;
   }
 }
@@ -1057,6 +1075,12 @@ async function refreshSection(section, options = {}) {
   state.sectionRefreshPromises[section] = pending;
   try {
     return await pending;
+  } catch (error) {
+    if (section === "sessions") {
+      link.partial = ["offline"];
+      setLed("live","LIVE");
+    }
+    throw error;
   } finally {
     delete state.sectionRefreshPromises[section];
   }
@@ -1082,7 +1106,9 @@ async function performSectionRefresh(section, options = {}) {
 
   if (section === "sessions") {
     const data = await getJson(refreshUrl("/api/conversations", options));
-    state.conversations = data.items || [];
+    link.partial = [...new Set((data.errors || []).map(x => x.source).filter(Boolean))];
+    state.conversations = mergeSessions(state.conversations, data.items || [], link.partial);
+    setLed("live","LIVE");
     persistCache("sessions", state.conversations);
     pushErrors(data.errors);
     renderSessions();
@@ -1482,10 +1508,56 @@ async function afterAction(action) {
   ]);
 }
 
+function mergeSessions(previous, next, failed) {
+  const kept = (previous || []).filter(item => failed.includes(item.source)
+    && !next.some(entry => entry.source === item.source && entry.id === item.id));
+  return [...next, ...kept];
+}
+
+function connectionLabel(status, now) {
+  if (!status.open) return "LINK";
+  if (!status.lastOk) return "SYNC";
+  if (status.failed || now - status.lastOk > 15000) return "STALE";
+  return status.partial.length ? "PARTIAL" : "LIVE";
+}
+
+function renderDiagnostics() {
+  const panel = document.getElementById("linkDetails");
+  if (!panel?.open) return;
+  const codex = state.runtimes.find(x => x.source === "codex");
+  const hermes = state.runtimes.find(x => x.source === "hermes");
+  const desktop = codex?.details?.surfaces?.desktop;
+  const selected = selectedConversationIdFor("codex");
+  const rows = [
+    ["Deck",connectionLabel(link,Date.now())],
+    ["Stream",link.open ? "CONNECTED" : "RECONNECTING"],
+    ["Codex",codex ? state.codexSurfaceMode.toUpperCase()+" / "+codex.status : "OFF"],
+    ["Hermes",hermes?.status || "OFF"],
+    ["Sessions",link.partial.length ? "LAST KNOWN / "+link.partial.join(", ") : "OK"]
+  ];
+  if (state.codexSurfaceMode === "desktop") {
+    rows.push(["Desktop CDP",desktop?.connected ? "CONNECTED" : "OFFLINE"],
+      ["Micro",desktop?.micro?.ready ? desktop.micro.mechanism || "READY" : "UNAVAILABLE"],
+      ["Thread",!desktop?.visibleThread || !selected ? "—" : selected === "codex:desktop:" + desktop.visibleThread ? "MATCH" : "CHANGED"]);
+  }
+  panel.querySelector("dl").innerHTML=rows.map(([key,value]) =>
+    "<dt>" + key + "</dt><dd>" + escapeHtml(value) + "</dd>").join("");
+}
+
 function connectEvents() {
+  const dialog = document.getElementById("linkDetails");
+  document.getElementById("showLink").onclick = () => { dialog.showModal(); renderDiagnostics(); };
+  const retry = dialog.querySelector("[data-retry]");
+  retry.onclick = async () => {
+    retry.disabled = true;
+    try { await refreshAll({ force:true, manual:true }); }
+    finally { retry.disabled = false; renderDiagnostics(); }
+  };
   const stream = new EventSource("/events");
   stream.onmessage = handleStreamEvent;
   stream.onopen = () => {
+    link.open = true;
+    link.lastOk = 0;
     setLed("live", "LIVE");
     refreshAll({ force: true }).catch((error) => {
       addLocalEvent(state.activeRuntime, "runtime.error", error.message);
@@ -1509,7 +1581,7 @@ function connectEvents() {
     "worker.updated",
     "system.metric.sampled"
   ].forEach((type) => stream.addEventListener(type, handleStreamEvent));
-  stream.onerror = () => setLed("error", "LINK");
+  stream.onerror = () => { link.open = false; setLed("error", "LINK"); };
   window.addEventListener("online", refreshAfterResume);
   window.addEventListener("pageshow", refreshAfterResume);
   document.addEventListener("visibilitychange", () => {
@@ -2342,6 +2414,11 @@ function signalLabelForEvent(event) {
 }
 
 function setLed(stateName, label) {
+  if (label === "LIVE") {
+    label = connectionLabel(link, Date.now());
+    if (label !== "LIVE") stateName = label === "SYNC" ? "boot" : "error";
+  }
+  renderDiagnostics();
   el.systemLed.dataset.state = stateName;
   el.systemLed.querySelector("strong").textContent = label;
 }
