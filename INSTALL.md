@@ -1,89 +1,102 @@
-# Installation
+# Install Hermes Control Deck
 
-For the complete non-developer walkthrough, including runtime choices, a safe
-first-run checklist, phone/PWA setup, updates, rollback, and troubleshooting,
-use [`docs/CLEAN_INSTALLATION.md`](docs/CLEAN_INSTALLATION.md).
+[Follow the full installation guide](docs/CLEAN_INSTALLATION.md) for a
+walkthrough, troubleshooting, optional phone access and rollback.
 
-## Requirements
+## 1. Prepare one runtime
 
-- Node.js version listed in `COMPATIBILITY.md`;
-- a supported package manager;
-- at least one runtime (Hermes WebUI/backend or an authenticated Codex CLI);
-- a workspace accessible to the CLI if using Codex;
-- a trusted local network or VPN for phone access.
+Install [Node.js](https://nodejs.org/en/download) with npm. Node.js 24 LTS
+is a tested choice. Start Hermes WebUI, sign in to Codex CLI, or prepare both.
+Codex also needs an existing writable workspace. Leave Desktop mode disabled
+for this first check.
 
-The supported baseline is Node.js 20 or newer. Exact Hermes WebUI and Codex
-CLI compatibility still depends on the runtime versions and must be recorded
-in the clean-machine test report before a public alpha release.
+## 2. Open the project folder
 
-## Setup
+**ZIP download.** Download a ZIP from [Releases](https://github.com/filipj9/Hermes-Control-Deck/releases).
+Extract it into a fresh folder and open a terminal in the directory containing
+`package.json` and `.env.example`. You can skip Git.
 
-Clone the repository and enter its directory:
+**Git clone.** Run the following in PowerShell, Bash or a macOS shell.
 
-```powershell
+```sh
 git clone https://github.com/filipj9/Hermes-Control-Deck.git
-Set-Location -LiteralPath .\Hermes-Control-Deck
+cd Hermes-Control-Deck
 ```
 
-Install the project dependencies:
+## 3. Install and test
 
-```powershell
-npm install
-```
+On Windows, use `npm.cmd` for `npm` if PowerShell blocks `npm.ps1`.
 
-Run `npm test` in a clean checkout before creating `.env`. The public release
-boundary test deliberately rejects a live configuration file. Keep your
-working configuration in place when updating and run the test suite in
-a separate clean copy.
-
-```powershell
-Copy-Item .env.example .env
-```
-
-Set at least:
-
-```text
-CONTROL_AUTH_TOKEN=<random 32+ character token>
-HERMES_BASE_URL=http://127.0.0.1:8787
-HERMES_PASSWORD=<Hermes password>
-CODEX_WORKDIR=C:\path\to\workspace
-```
-
-`CODEX_EXECUTABLE` may be empty when `codex` is discoverable through PATH. An
-absolute executable path is recommended for reproducible deployments.
-
-The default server port is `4240`; change `CONTROL_SERVER_PORT` when another
-local service already uses it. Keep `CODEX_WORKDIR` on a workspace intended
-for Codex CLI runs and never publish `.env`.
-
-Start:
-
-```powershell
-npm start
-```
-
-The default bind is `127.0.0.1:4240`. No ports are automatically opened,
-forwarded, or exposed by this project.
-
-The optional Hermes Gateway/TUI and approval-event integrations are installed
-separately after the base WebUI + Codex CLI setup is verified. They are not
-required for first run. See `docs/HERMES_GATEWAY_TUI.md`.
-
-## Updating
-
-Stop the running server and keep your local `.env` in place:
-
-```powershell
-git pull --ff-only
+```sh
+node --version
+npm --version
 npm install
 npm run check
+npm test
+```
+
+Tests expect a clean copy without `.env`. Keep your working configuration
+intact and use a separate folder for tests if you are upgrading.
+
+## 4. Set up a new local configuration
+
+Run the block for your shell once. It preserves an existing `.env`.
+
+**PowerShell**
+
+```powershell
+if (Test-Path -LiteralPath .env) {
+    Write-Host "Keep your existing .env and token."
+} else {
+    Copy-Item -LiteralPath .env.example -Destination .env -ErrorAction Stop
+    node scripts/generate-token.mjs
+}
+```
+
+**Linux, WSL or macOS**
+
+```bash
+if [ -e .env ]; then
+  echo "Keep your existing .env and token."
+else
+  cp .env.example .env && node scripts/generate-token.mjs
+fi
+```
+
+In a new `.env`, replace `CONTROL_AUTH_TOKEN` with the 64-character token
+on the last output line. Keep it private and separate from any runtime
+password. Edit the existing settings in the file.
+
+| Setup | Settings |
+| --- | --- |
+| Codex CLI only | Set `CODEX_ENABLED=true`, `HERMES_ENABLED=false` and `CODEX_WORKDIR` to an existing absolute workspace path. |
+| Hermes only | Set `HERMES_ENABLED=true`, `CODEX_ENABLED=false`, `HERMES_BASE_URL` to the WebUI base URL without `/api`, and `HERMES_PASSWORD` for password login. |
+| Both | Set both flags to `true` and configure both sets of runtime settings. |
+
+If Codex is enabled, verify `codex --version` in the same terminal. Set
+`CODEX_EXECUTABLE` to the full executable path if needed. On Windows prefer
+the actual `codex.exe` over a shell wrapper.
+
+## 5. Start and verify
+
+Keep the default loopback host. If the default port is busy, choose a free
+`CONTROL_SERVER_PORT` in `.env`. Run the following command and keep it open.
+
+```sh
 npm start
 ```
 
-Compare `.env.example` with your existing `.env` after the pull. Add newly
-documented options deliberately; never replace a working `.env` blindly and
-never commit it.
+Open the printed local URL and sign in with the control token. In another
+terminal in the same project folder, run the audit.
 
-The optional Windows-only Codex Desktop experiment has a separate startup and
-verification procedure in `docs/EXPERIMENTAL_CODEX_DESKTOP.md`. Complete and
-verify the CLI-first setup before enabling it.
+```sh
+npm run audit
+```
+
+Look for seven PASS lines. Select an enabled runtime and try a harmless
+prompt in a disposable workspace. A real request can incur provider charges.
+Stop your panel with Ctrl+C in the first terminal.
+
+For [updates](docs/CLEAN_INSTALLATION.md#10-update-safely) follow the Git
+or ZIP procedure that matches your installation. See the [optional Windows
+Desktop guide](docs/EXPERIMENTAL_CODEX_DESKTOP.md) only after CLI setup works.

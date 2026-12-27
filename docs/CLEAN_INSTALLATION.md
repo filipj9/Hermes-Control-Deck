@@ -1,269 +1,248 @@
-# Hermes Control Clean — installation from zero to ready
+# Install Hermes Control Deck from a clean copy
 
-This guide is for people who already have Hermes WebUI and/or Codex CLI on
-their computer and want to add the Hermes Control Clean browser deck.
-
-Hermes Control does not replace, update, restart, or reconfigure Hermes or
-Codex. It connects to the runtimes you explicitly enable in a local `.env`
-file. Start with the local computer only. Add phone access after the local
-installation works.
-
-## What you will have at the end
-
-- the white Clean control deck running in a browser;
-- Codex CLI and Hermes WebUI shown as separate runtime panels;
-- prompts, sessions, tasks, live output, approvals, STOP, and reasoning controls
-  where the installed runtime exposes the required capability;
-- an optional installable PWA on a phone;
-- no change to your existing Hermes or Codex installation.
+This guide covers a new ZIP download and a Git clone. Start on the computer
+that will run the panel. Connect a phone only after local sign-in and the
+runtime checks succeed.
 
 ## Before you start
 
-You need:
+- Install [Node.js](https://nodejs.org/en/download) with npm. The project
+  requires Node.js 20 or newer. Node.js 24 LTS is a tested choice.
+- Choose at least one runtime. For Hermes, have Hermes WebUI running and
+  verify that you can sign in. For Codex, install and authenticate Codex CLI
+  and choose an existing, writable workspace for a first task.
+- Git is optional for a ZIP download. The panel does not install or sign in
+  to a runtime on your behalf.
+- Use one environment throughout. In WSL, run the shell commands inside WSL
+  and use paths and executables visible there. The optional Desktop setup
+  uses Windows and has its own guide.
 
-1. Git.
-2. Node.js 20 or newer.
-3. Hermes WebUI already running if you want to control Hermes.
-4. Codex CLI already installed and authenticated if you want to control Codex.
-5. One existing folder that Codex may use as its workspace.
+Open a terminal and check that both commands print version numbers.
 
-Check the local tools.
-
-PowerShell:
-
-```powershell
-git --version
+```sh
 node --version
-codex --version
+npm --version
 ```
 
-Linux, WSL, or macOS:
+If PowerShell reports that `npm.ps1` is blocked, use `npm.cmd` for every
+`npm` command below. For example, run `npm.cmd --version` and
+`npm.cmd install`. You can keep your current execution policy.
 
-```bash
-git --version
-node --version
-codex --version
-```
-
-`node --version` must report version 20 or newer. If you use only Hermes, the
-Codex command may be unavailable; disable Codex in the configuration described
-below. If you use only Codex, disable Hermes.
+If you plan to use Codex, also run `codex --version` in this terminal.
+Check its login separately. Skip this check for Hermes-only installations.
 
 ## 1. Download Hermes Control
 
-Choose a normal folder for source projects. Do not clone the repository into a
-Hermes state directory, a Codex configuration directory, or a folder containing
-secrets.
+Choose **one** of these paths. Keep the application folder separate from
+your runtime profiles and from the workspace where Codex will edit files.
 
-PowerShell:
+### Option A — ZIP
 
-```powershell
-git clone https://github.com/filipj9/Hermes-Control-Deck.git
-Set-Location -LiteralPath .\Hermes-Control-Deck
-```
+1. Open [Releases](https://github.com/filipj9/Hermes-Control-Deck/releases)
+   and select the version you want. Download the attached ZIP or the source ZIP.
+2. Extract the archive into a new folder. Do not run commands inside a ZIP viewer.
+3. Open a terminal in the extracted folder containing `package.json`,
+   `.env.example` and the `apps` directory. Some tools create an outer folder.
+   Go down one level if needed. Skip the Git commands and go to step 2.
 
-Linux, WSL, or macOS:
+### Option B — Git
 
-```bash
+Check that `git --version` works. In a parent directory where you want the
+project, run these commands in PowerShell, Bash or a macOS shell.
+
+```sh
 git clone https://github.com/filipj9/Hermes-Control-Deck.git
 cd Hermes-Control-Deck
 ```
 
 ## 2. Install the application dependencies
 
-The project has no build step. Install the locked JavaScript dependencies:
+Run each command from the project folder. Use a clean copy without a live
+`.env`. These checks do not submit a task to your runtimes.
 
-```text
+```sh
 npm install
+npm run check
+npm test
 ```
 
-This installs dependencies only inside the cloned Hermes Control folder. It
-does not install or modify Hermes Agent, Hermes WebUI, or Codex CLI.
+The first command needs access to the npm registry. There is no build step.
+Wait for the syntax check to succeed and the test summary to show zero
+failures. Stop here if a check fails. The project includes a pnpm lockfile.
+When using npm, a new local `package-lock.json` can appear in Git status.
+
+The test suite includes a privacy check that rejects a live `.env` in the
+source tree. Once configured, use a separate clean copy for this test.
+Keep your working configuration intact.
 
 ## 3. Create the private local configuration
 
-Run `npm test` in a clean checkout before creating `.env`. The public release
-boundary test deliberately rejects a live configuration file. Keep your
-working configuration in place when updating and run the test suite in
-a separate clean copy.
+Run the block for your shell in the project folder. It copies the template
+and generates a new token only if `.env` does not already exist. If the file
+exists, keep its current token and review the settings in step 4.
 
-Copy the public template to `.env`.
-
-PowerShell:
+**PowerShell**
 
 ```powershell
-Copy-Item -LiteralPath .env.example -Destination .env
+if (Test-Path -LiteralPath .env) {
+    Write-Host "Keep your existing .env and token."
+} else {
+    Copy-Item -LiteralPath .env.example -Destination .env -ErrorAction Stop
+    node scripts/generate-token.mjs
+}
 ```
 
-Linux, WSL, or macOS:
+**Linux, WSL or macOS**
 
 ```bash
-cp .env.example .env
+if [ -e .env ]; then
+  echo "Keep your existing .env and token."
+else
+  cp .env.example .env && node scripts/generate-token.mjs
+fi
 ```
 
-Generate a new control token:
+For a new installation, copy only the 64-character string on the last line
+of the output. This is the password for the deck. Keep it separate from
+your Hermes password and out of screenshots, logs and support requests.
 
-```text
-node scripts/generate-token.mjs
-```
+Open `.env` in a text editor. In PowerShell, `notepad .env` works. Replace
+the placeholder after `CONTROL_AUTH_TOKEN=` with the generated token. Save
+as plain UTF-8 text with the exact name `.env`, without a `.txt` suffix.
 
-Copy the generated value. It is the private password for your control deck.
-Never post it in an issue, screenshot, chat, log, or commit.
+## 4. Configure the runtimes
 
-Open `.env` in a text editor.
+Edit the existing lines in `.env`. Do not paste a second copy of the
+configuration. A process environment variable with the same name overrides
+a file setting. Keep optional bridges, the relay, WebSocket, push and Desktop
+features disabled for the first check.
 
-PowerShell example:
+Keep the default loopback host. The default local URL is
+`http://127.0.0.1:4240`. If that port is in use, set `CONTROL_SERVER_PORT`
+to a free port and use the address printed at startup.
 
-```powershell
-notepad .env
-```
+**Choose one row.** The template enables both runtimes.
 
-Keep `.env` on this computer only. The repository already ignores it, but you
-should still check `git status --short` before every commit.
+| Setup | `CODEX_ENABLED` | `HERMES_ENABLED` | Configure |
+| --- | --- | --- | --- |
+| Codex CLI only | `true` | `false` | Codex settings below |
+| Hermes only | `false` | `true` | Hermes settings below |
+| Both | `true` | `true` | Both sections below |
 
-## 4. Configure the simple CLI-first setup
+### Codex settings
 
-For the first run, leave every optional bridge, relay, WebSocket, and Desktop
-experiment disabled. The base product needs only Hermes WebUI HTTP and/or local
-Codex CLI.
+- Keep `CODEX_MODE=cli`, `CODEX_SURFACE=cli` and
+  `CODEX_EXPERIMENTAL_DESKTOP_ENABLED=false`.
+- Set `CODEX_WORKDIR` to an absolute path to the existing workspace you
+  chose. Do this explicitly. A blank path defaults to the panel directory,
+  which holds your private configuration.
+- If the service can launch Codex directly, leave `CODEX_EXECUTABLE` empty.
+  Otherwise provide the absolute executable path without arguments. On
+  Windows, `where.exe codex` can help locate it. Use the actual `codex.exe`
+  when the shell resolves a `.cmd` or `.ps1` wrapper.
+- Keep the default sandbox and approval policy. Use a disposable workspace
+  for the first prompt.
 
-Use the following values as a checklist. Replace every value inside angle
-brackets with your own local value. Do not keep the angle brackets.
+### Hermes settings
 
-```dotenv
-CONTROL_SERVER_HOST=127.0.0.1
-CONTROL_SERVER_PORT=4240
-CONTROL_AUTH_TOKEN=<paste-the-new-generated-token>
-CONTROL_ALLOWED_ORIGINS=
-
-HERMES_ENABLED=true
-HERMES_BASE_URL=<your-Hermes-WebUI-base-URL>
-HERMES_AUTH_MODE=password
-HERMES_PASSWORD=<your-Hermes-WebUI-password>
-HERMES_API_PREFIX=/api
-HERMES_WS_ENABLED=false
-HERMES_WS_URL=
-HERMES_TUI_RELAY_ENABLED=false
-HERMES_BRIDGE_ENABLED=false
-HERMES_EXTERNAL_APPROVAL_MONITOR_ENABLED=false
-
-CODEX_ENABLED=true
-CODEX_MODE=cli
-CODEX_SURFACE=cli
-CODEX_EXECUTABLE=
-CODEX_WORKDIR=<absolute-path-to-your-Codex-workspace>
-CODEX_SANDBOX=workspace-write
-CODEX_APPROVAL_POLICY=on-request
-CODEX_ALLOW_CONCURRENT_RUNS=false
-CODEX_EXPERIMENTAL_DESKTOP_ENABLED=false
-
-EVENT_STORE_DRIVER=memory
-```
-
-Important rules:
-
-- `HERMES_BASE_URL` is the WebUI base URL, without `/api` at the end.
-- `HERMES_PASSWORD` is the password accepted by that WebUI.
-- `CODEX_WORKDIR` must be an existing folder where Codex is allowed to work.
-- Leave `CODEX_EXECUTABLE` empty when `codex` works in the same terminal.
-- Otherwise, set `CODEX_EXECUTABLE` to the absolute Codex CLI executable path.
-- Keep the optional WebSocket, TUI relay, approval bridge, and Desktop
-  experiment disabled until the base setup passes.
-
-### Hermes only
-
-Use:
-
-```dotenv
-HERMES_ENABLED=true
-CODEX_ENABLED=false
-```
-
-The Codex workspace and executable may remain empty.
-
-### Codex only
-
-Use:
-
-```dotenv
-HERMES_ENABLED=false
-CODEX_ENABLED=true
-```
-
-The Hermes URL and password may remain empty.
-
-### Hermes and Codex together
-
-Keep both `HERMES_ENABLED=true` and `CODEX_ENABLED=true`, then configure both
-runtime sections.
+- Set `HERMES_BASE_URL` to your running WebUI base address, without the
+  trailing `/api`. Leave `HERMES_API_PREFIX=/api` for the standard routes.
+- For password login, keep `HERMES_AUTH_MODE=password` and enter the WebUI
+  password in `HERMES_PASSWORD`. This is a separate credential from the deck
+  token. See the [configuration reference](../CONFIGURATION.md) for options.
+- Use an address reachable from the environment running the panel. If the
+  WebUI runs on a different computer, localhost would refer to the panel's
+  own machine.
 
 ## 5. Verify the configuration before starting
 
-Check the syntax of your installed copy with `npm run check`.
+Save the file. Check the names and flags in step 4. Ensure that the control
+token has replaced the placeholder. The syntax check in step 2 does not
+validate credentials or reachability.
 
-Confirm that the private configuration is not tracked:
+**Git clones only.** Check that your local configuration is ignored.
 
-```text
-git status --short
+```sh
 git check-ignore .env
+git status --short
 ```
 
-The second command should print `.env`. The first command must not list `.env`.
+The first command should print `.env`. The second must not list that file.
+A local npm lockfile can appear. Keep it local unless you intend to change
+the project's dependency policy. For ZIP installations, skip both commands.
 
 ## 6. Start Hermes Control Clean
 
-From the repository folder, run:
+From the same project folder, run the server and keep the terminal open.
 
-```text
+```sh
 npm start
 ```
 
-Keep this terminal open. The final lines show the local Hermes Control URL.
-Open that URL in a browser on the same computer.
+Wait for `Hermes Control ready on` and open the printed URL in a browser on
+this computer. Enter your **control token** to establish a browser session.
 
-On the first visit, enter the control token generated in step 3. This creates a
-browser session cookie. The token is not your Hermes password and must not be
-reused as one.
+In a **second terminal**, open the same project folder and run the local audit.
+
+```sh
+npm run audit
+```
+
+Expect seven PASS lines for health, runtimes, agents, tasks, sessions,
+approvals and events. A FAIL line can indicate a partial read even when the
+HTTP status is 200. Review the affected runtime or disable it if unused.
+Restart only the panel after editing `.env`, then repeat the audit.
 
 ## 7. First-run checklist
 
-Do these checks before sending important work:
+1. Both runtime buttons can appear even when only one runtime is enabled.
+   Select an enabled runtime. Check that the selected target is correct.
+2. Check STATUS and SESS. A new installation may have no sessions to list.
+3. In a fresh session or disposable workspace, open **PROMPT**, ask for a
+   short reply without tools and press **RUN** in the prompt sheet. A real
+   request can use provider credits. Confirm the reply came back to the
+   intended conversation.
+4. Repeat for the other runtime if enabled. Verify approval and STOP controls
+   on disposable work before relying on them. Review a request before
+   approving it. Availability depends on the runtime and policy.
 
-1. The page loads with the white Clean hardware-style deck.
-2. The top panels show only the runtimes enabled in `.env`.
-3. STATUS returns without a red error state.
-4. SESS shows sessions when the selected runtime supports session listing.
-5. PROMPT opens the existing command sheet.
-6. Enter a short harmless prompt and press RUN.
-7. Confirm that live output appears and the task returns to a terminal state.
-8. If the runtime asks for approval, confirm that ALLOW/OK and DENY/NO affect
-   only the visible pending approval.
-9. Test STOP on a disposable task before relying on it for long work.
-
-Capabilities depend on the installed Hermes WebUI and Codex CLI versions. A
-button may remain idle when the runtime does not expose the corresponding event
-or endpoint. See `COMPATIBILITY.md` before treating approval handling as
-unattended automation.
+The audit checks service responses without sending a task. It cannot
+establish that a provider will accept a prompt, or that a given CLI version
+can return interactive approvals. See [Compatibility](../COMPATIBILITY.md).
 
 ## 8. Use the Clean deck on a phone
 
-Complete the local-computer checklist first.
+Complete the local checklist first. A phone's localhost refers to the phone.
+For private remote access, use a trusted VPN or a restricted HTTPS reverse
+proxy. Keep the debugging interface for the optional Desktop adapter local
+to its own computer. Never expose the server directly to the public Internet.
 
-For phone access, use a trusted private network or an HTTPS reverse proxy with
-an allowlist. Do not expose Hermes Control directly to the public Internet. Do
-not use a wildcard origin.
-
-Set:
+For a reverse proxy running on the panel computer, keep the panel on
+loopback. Serve the whole application under one HTTPS origin. Forward the
+original Host header and allow streaming for `/events`. Configure both
+settings below with your own hostname. These values illustrate the format
+only and are not an address you can open.
 
 ```dotenv
-CONTROL_SERVER_HOST=<trusted-interface-address>
-CONTROL_ALLOWED_ORIGINS=<exact-phone-browser-origin>
+CONTROL_TRUSTED_HOSTS=deck.example.test
+CONTROL_ALLOWED_ORIGINS=https://deck.example.test
 ```
 
-Restart only Hermes Control after changing `.env`. Hermes and Codex do not need
-to be restarted.
+The trusted host is a hostname without a scheme, port or path. The allowed
+origin includes the scheme and any non-default port, with no trailing slash
+or path. Do not use a wildcard. An allowed origin alone does not grant
+access to a custom hostname.
 
-Open the exact allowed origin on the phone and enter the same control token.
+For a direct connection over a private VPN, the panel must listen on an
+address reachable through that VPN. Use a specific private interface in
+`CONTROL_SERVER_HOST` and restrict access with your network and firewall.
+Keep traffic encrypted. Use a trusted HTTPS origin for mobile PWA features.
+The built-in local audit assumes the panel still listens on loopback.
+See [audit settings](../README.md#development-and-verification) for another origin.
+
+Restart the panel after editing `.env`. Open the configured origin on the
+phone and sign in with the control token. If streaming does not work, check
+the proxy configuration before sending another prompt.
 
 ### Install on iPhone or iPad
 
@@ -298,52 +277,59 @@ normal stop and cleanup behavior.
 
 ## 10. Update safely
 
-1. Stop Hermes Control with `Ctrl+C`.
-2. Keep your existing `.env`.
-3. Update only with a fast-forward pull.
-4. Reinstall locked dependencies.
-5. Run checks before starting again.
+Save a private backup of your configuration and record the current version.
+Check the new release notes. Stop your panel with Ctrl+C before replacing
+its files. Keep the previous copy until the updated panel passes the checks.
 
-```text
-git status --short
+**ZIP installation.** Extract the newer ZIP into a separate folder. Repeat
+step 2 there before creating a configuration. Compare the new template with
+your private settings. Bring over the settings you need, keeping your token
+private. Use the new folder for steps 6 and 7. A ZIP has no Git history.
+
+**Git installation.** First record the current commit with
+`git rev-parse HEAD` and inspect `git status --short`. Resolve unexpected
+changes before pulling. Keep the working `.env` in place. If you want to run
+the full test suite, use a separate clean checkout.
+
+```sh
 git pull --ff-only
 npm install
 npm run check
-npm start
 ```
 
-If `git status --short` lists source changes you did not intend to publish, do
-not pull over them. Back them up and resolve them first. Never solve an update
-problem by deleting `.env` or copying someone else's configuration.
-
-After every update, compare `.env.example` with your `.env` and add only newly
-required keys. Do not replace a working `.env` blindly.
+Compare `.env.example` with the local settings and add only required keys.
+Repeat steps 6 and 7. Do not copy another person's configuration.
 
 ## 11. Roll back an update
 
-Before updating, record the current commit:
-
-```text
-git rev-parse HEAD
-```
-
-If a later update fails, stop Hermes Control and inspect the repository first:
-
-```text
-git status --short
-git log --oneline -5
-```
-
-Do not use a destructive reset when you have local changes. Create a separate
-checkout of the recorded commit or ask for help with the exact status output.
-Your `.env` is local and must not be included in a support request.
+Stop the new panel before starting the previous version. For ZIP installs,
+return to the previous folder. For Git, use a separate checkout of the
+recorded commit. Install dependencies in that checkout and restore the
+matching private settings. Repeat the local checks. Avoid destructive resets
+and keep your local files out of support requests.
 
 ## 12. Troubleshooting
 
 ### `node` or `npm` is not found
 
-Install Node.js 20 or newer, close the terminal, open a new terminal, and check
-`node --version` again.
+Install Node.js with npm, open a fresh terminal and verify both version commands.
+On Windows, try `npm.cmd --version` if PowerShell rejects the script wrapper.
+
+### The installer cannot find package.json
+
+Extract the ZIP first. Open your terminal in the folder containing both
+`package.json` and `.env.example`. Check the current directory before retrying.
+
+### The public configuration test fails
+
+Run `npm test` in a fresh copy without `.env`. Leave your configured copy alone.
+
+### The audit fails
+
+Leave `npm start` running in the first terminal. Run the audit from the same
+project folder in a second terminal. Check the printed address, the enabled
+runtimes and any environment overrides. A successful health response alone
+does not show that the upstream services are usable.
 
 ### The server rejects `CONTROL_AUTH_TOKEN`
 
@@ -370,8 +356,8 @@ If that fails, fix the Codex CLI installation or set an absolute
 
 ### The selected port is already in use
 
-Stop the unrelated local process or choose another unused
-`CONTROL_SERVER_PORT`. Do not terminate a process until you have identified it.
+Choose an unused `CONTROL_SERVER_PORT` in your local file and start the panel
+again. Leave the existing service running.
 
 ### The phone cannot connect
 
@@ -409,7 +395,7 @@ Clean UI does not require them.
 
 1. Stop Hermes Control with `Ctrl+C`.
 2. Remove the installed PWA shortcut if you created one.
-3. Delete only the cloned Hermes Control folder after verifying the exact path.
+3. Delete only the extracted or cloned Hermes Control folder after verifying the exact path.
 
 Removing this repository does not uninstall Hermes WebUI or Codex CLI and does
 not remove their session data.

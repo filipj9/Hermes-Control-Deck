@@ -116,118 +116,123 @@ Codex.
 
 ## Requirements
 
-- Node.js 20 or newer;
-- a separately installed Hermes WebUI/backend, if Hermes is enabled;
-- a locally installed and authenticated Codex CLI, if Codex is enabled;
-- a writable workspace directory for Codex CLI;
-- a trusted local network, VPN, or TLS reverse proxy for phone access.
+Install [Node.js](https://nodejs.org/en/download) with npm. The server requires
+Node.js 20 or newer. Node.js 24 LTS is a tested choice. You need Git only if
+you clone the repository.
 
-Hermes WebUI and Codex CLI are user-owned runtime dependencies. Hermes Control
-does not install, authenticate, update, or manage either runtime for you.
+Have at least one runtime ready before you start. For Codex, install and sign
+in to Codex CLI and choose an existing writable workspace. For Hermes, start
+Hermes WebUI and confirm that you can sign in. The panel does not install
+either runtime. The optional [Windows Desktop integration](docs/EXPERIMENTAL_CODEX_DESKTOP.md)
+has a separate setup.
 
 ## Quick Start
 
-For a guided setup with explanations and first-run checks, use
-[`docs/CLEAN_INSTALLATION.md`](docs/CLEAN_INSTALLATION.md). The short version
-below assumes you already know the local Hermes WebUI URL, have an authenticated
-Codex CLI, and understand the `.env` values.
+### 1. Get the project
 
-### 1. Clone the repository
+**ZIP.** Download the ZIP from [Releases](https://github.com/filipj9/Hermes-Control-Deck/releases),
+extract it into a new folder and open a terminal in the folder containing
+`package.json` and `.env.example`. Skip the Git commands.
 
-PowerShell:
+**Git.** Alternatively, run these commands in PowerShell, Bash or a macOS shell.
 
-```powershell
-git clone https://github.com/filipj9/Hermes-Control-Deck.git
-Set-Location -LiteralPath .\Hermes-Control-Deck
-```
-
-macOS or Linux:
-
-```bash
+```sh
 git clone https://github.com/filipj9/Hermes-Control-Deck.git
 cd Hermes-Control-Deck
 ```
 
-### 2. Create a local configuration
+### 2. Install and check the clean copy
 
-PowerShell:
+Run these commands in the project folder. On Windows, use `npm.cmd` in
+place of `npm` if PowerShell blocks `npm.ps1`.
 
-```powershell
-Copy-Item .env.example .env
-```
-
-macOS or Linux:
-
-```bash
-cp .env.example .env
-```
-
-Generate a control token and copy the output into `CONTROL_AUTH_TOKEN`:
-
-```text
-node scripts/generate-token.mjs
-```
-
-Never commit `.env`. It is intentionally ignored by Git.
-
-### 3. Configure the runtimes
-
-At minimum, set these values in `.env`:
-
-```dotenv
-CONTROL_AUTH_TOKEN=<random-token-at-least-32-characters>
-HERMES_BASE_URL=http://127.0.0.1:8787
-HERMES_PASSWORD=<your-Hermes-WebUI-password>
-CODEX_MODE=cli
-CODEX_SURFACE=cli
-CODEX_WORKDIR=C:\path\to\your\codex\workspace
-```
-
-For macOS or Linux, use a native path for `CODEX_WORKDIR`, for example:
-
-```dotenv
-CODEX_WORKDIR=/home/you/codex-workspace
-```
-
-`CODEX_EXECUTABLE` may remain empty when `codex` is available through
-`PATH`. Set an absolute executable path when you need deterministic
-discovery.
-
-The default control server is:
-
-```text
-http://127.0.0.1:4240
-```
-
-Change `CONTROL_SERVER_PORT` if that port is already used. Keep
-`CONTROL_SERVER_HOST=127.0.0.1` unless the server is placed behind a
-properly secured network boundary.
-
-### 4. Start the server
-
-```text
-npm start
-```
-
-Open the printed local URL in a browser. The PWA requests the control token
-and establishes an authenticated browser session.
-
-### Updating an existing checkout
-
-Stop the Hermes Control server, preserve your local `.env`, and update only
-through a fast-forward pull:
-
-```text
-git pull --ff-only
+```sh
+node --version
+npm --version
 npm install
 npm run check
+npm test
+```
+
+Run the tests **before** creating `.env`. A privacy test deliberately fails
+when a live configuration file is present. If you already have one, keep it
+and run the tests in a separate clean copy.
+
+### 3. Create a local configuration
+
+For a new installation, copy the template once. Never overwrite an existing
+`.env`. Use the block for your shell.
+
+**PowerShell**
+
+```powershell
+if (Test-Path -LiteralPath .env) {
+    Write-Host "Keep your existing .env and token."
+} else {
+    Copy-Item -LiteralPath .env.example -Destination .env -ErrorAction Stop
+    node scripts/generate-token.mjs
+}
+```
+
+**Linux, WSL or macOS**
+
+```bash
+if [ -e .env ]; then
+  echo "Keep your existing .env and token."
+else
+  cp .env.example .env && node scripts/generate-token.mjs
+fi
+```
+
+For a new `.env`, open the file in a text editor and replace the value of
+`CONTROL_AUTH_TOKEN` with the 64-character string printed above. Keep it
+private. Edit the existing settings for your setup. The template enables
+both runtimes.
+
+| Setup | `CODEX_ENABLED` | `HERMES_ENABLED` | Additional settings |
+| --- | --- | --- | --- |
+| Codex CLI only | `true` | `false` | Set `CODEX_WORKDIR` to an existing absolute workspace path. |
+| Hermes only | `false` | `true` | Set `HERMES_BASE_URL` to your WebUI base URL without `/api`. For password login, set `HERMES_PASSWORD`. |
+| Both | `true` | `true` | Configure both rows above. |
+
+Leave optional connections disabled for the first run. If Codex is enabled,
+check `codex --version` in the same terminal. Set `CODEX_EXECUTABLE` to the
+absolute path of the executable if needed. On Windows, use the actual
+`codex.exe` if your shell command is a wrapper.
+
+### 4. Start and verify the panel
+
+```sh
 npm start
 ```
 
-Review new keys in `.env.example` after every update and copy only the settings
-you need into your existing `.env`. Updates never require committing `.env`.
-The experimental Desktop add-on remains disabled unless it is explicitly
-enabled again in local configuration.
+Keep the terminal open. Open the printed address on this computer and sign
+in with your control token. The default is `http://127.0.0.1:4240`. If that
+port is busy, choose a free `CONTROL_SERVER_PORT` in `.env` before starting.
+
+In a **second terminal** in the same folder, run the following check.
+
+```sh
+npm run audit
+```
+
+Look for seven PASS lines. The audit checks the configured services without
+sending a prompt. Both runtime buttons can appear even if one is disabled.
+Select an enabled runtime, open **PROMPT**,
+enter a harmless message and press **RUN**. A live prompt can use your
+provider account and incur charges. See the [complete installation guide](docs/CLEAN_INSTALLATION.md)
+for first-run checks, phone access and troubleshooting.
+
+### Updating an existing installation
+
+Stop your panel with Ctrl+C. Keep your local configuration private. For a
+Git checkout, review `git status --short` and update with `git pull --ff-only`.
+For a ZIP installation, extract the new version into a fresh folder. Compare
+the template with your saved settings and follow the
+[update instructions](docs/CLEAN_INSTALLATION.md#10-update-safely).
+
+Run `npm install` and `npm run check` in the updated folder. Start the server
+with `npm start` and repeat `npm run audit` in the second terminal.
 
 ## Hermes WebUI Setup
 
@@ -288,9 +293,11 @@ For phone access, keep the application behind one of these boundaries:
 - a TLS reverse proxy with an allowlist;
 - a trusted LAN with explicit firewall controls.
 
-When using a remote origin, set `CONTROL_ALLOWED_ORIGINS` to the exact browser
-origin, configure TLS, and keep a strong `CONTROL_AUTH_TOKEN`. Do not expose
-the server directly to the public Internet and do not use `*` for CORS.
+For a custom hostname, put the hostname in `CONTROL_TRUSTED_HOSTS` and
+the exact browser origin in `CONTROL_ALLOWED_ORIGINS`. Keep access private
+and encrypted. See [phone setup](docs/CLEAN_INSTALLATION.md#8-use-the-clean-deck-on-a-phone)
+for the difference between the two settings. Never expose the server
+directly to the public Internet or use a wildcard origin.
 
 Hermes Control does not configure Tailscale, port forwarding, firewall rules,
 TLS certificates, or router settings automatically.
@@ -309,7 +316,7 @@ is in [.env.example](.env.example). The most important values are:
 | `CONTROL_TRUSTED_HOSTS` | Explicit custom hostnames accepted behind a user-managed proxy |
 | `HERMES_BASE_URL` | External Hermes WebUI base URL |
 | `HERMES_HEALTH_TIMEOUT_MS` | Bounded Hermes health probe timeout, default 1500 ms |
-| `HERMES_PASSWORD` | Hermes WebUI password, kept in process memory |
+| `HERMES_PASSWORD` | Password for the configured WebUI. Keep your local configuration private. |
 | `HERMES_API_PREFIX` | Hermes API prefix, default `/api` |
 | `HERMES_CHAT_START_TIMEOUT_MS` | Identity window for a slow Hermes chat start, default 30000 ms |
 | `HERMES_WS_ENABLED` | Enables the optional Hermes Gateway WebSocket transport |
