@@ -5,7 +5,35 @@ const MICRO_GATE = "3207467860";
 const DETECTION_KEY = "codex-micro-has-ever-been-detected";
 const MICRO_COMMAND_RUNNER_CALL_PATTERN = "!([A-Za-z_$][\\w$]*)\\([^)]{0,240}\\.command\\s*,\\s*[\"'`]codex_micro_hid[\"'`]\\)";
 const MICRO_WEBPACK_COMMAND_RUNNER_CALL_PATTERN = "([A-Za-z_$][\\w$]*)\\([^)]{0,240}\\.command\\s*,\\s*[\"']codex_micro_hid[\"']";
-const MICRO_WEBPACK_DEPENDENCY_PATTERN = "([A-Za-z_$][\\w$]*)=([A-Za-z_$][\\w$]*)\\([\"']([^\"']+)[\"']\\)";
+const MICRO_WEBPACK_DEPENDENCY_PATTERN = "([A-Za-z_$][\\w$]*)\\s*=\\s*([A-Za-z_$][\\w$]*)\\s*\\([\"']([^\"']+)[\"']\\)";
+const MICRO_WEBPACK_NATIVE_BRIDGE_MARKERS = [
+  "CodexMicroBridge",
+  "appServices.codexMicro",
+  "subscribeDevice",
+  "subscribeInput",
+  "codex_micro_hid",
+  "codex_micro_joystick"
+];
+const MICRO_WEBPACK_DIRECT_COMMAND_RUNNER_PATTERN = "\\(\\s*0\\s*,\\s*([A-Za-z_$][\\w$]*)\\.([A-Za-z_$][\\w$]*)\\s*\\)\\s*\\((?:[^()]|\\([^()]*\\)){0,400},\\s*[\"'`]codex_micro_hid[\"'`]\\s*\\)";
+const MICRO_WEBPACK_NATIVE_SERVICE_PATTERN = "([A-Za-z_$][\\w$]*)\\.appServices\\.codexMicro";
+const MICRO_WEBPACK_COMPOSER_INSERT_PATTERN = "[\"'`]composer-text[\"'`][^;]{0,480}?\\(\\s*0\\s*,\\s*([A-Za-z_$][\\w$]*)\\.([A-Za-z_$][\\w$]*)\\s*\\)\\s*\\([^)]*\\.text\\)";
+const MICRO_WEBPACK_MEMBER_INSERT_PATTERN = "case\\s*[\"']composer-text[\"']\\s*:\\s*return\\s+void\\s+([\\w$]+)\\.([\\w$]+)\\(\\s*[\\w$]+\\.text\\s*\\)";
+
+// 26.1218 wraps HID commands in a local function. Match its command and
+// source parameters through to the exported runner, ignoring voice shortcuts.
+function nativeRunnerReferences(source, directPattern) {
+  const refs = [...source.matchAll(new RegExp(directPattern, "g"))]
+    .map((match) => ({ local: match[1], exportName: match[2] }));
+  const calls = source.matchAll(/(?:^|[^\w$.])([$\w]+)\(\s*[$\w]+,\s*[$\w]+\.command,\s*["']codex_micro_hid["']\s*\)/g);
+  const wrappers = new Set(Array.from(calls, (match) => match[1]));
+  if (!wrappers.size) return refs;
+  const declarations = /function\s+([$\w]+)\(\s*[$\w]+,\s*([$\w]+),\s*([$\w]+)\s*\)\s*\{\s*(?:["'][^"'{}]{0,60}["'];\s*)?return\s*(?:[^{};]|\{[^{};]{0,80}\}){1,480}?&&\s*([$\w]+)\.([$\w]+)\(\s*\2,\s*\3\s*\)\s*;?\s*\}/gs;
+  for (const match of source.matchAll(declarations)) {
+    if (wrappers.has(match[1])) refs.push({ local: match[4], exportName: match[5] });
+  }
+  return refs;
+}
+
 const DEVICE_STATE = {
   type: "codex-micro-device-state-changed",
   state: {
@@ -70,6 +98,26 @@ function nextEffortIndex(currentIndex, count, direction) {
   throw new Error(`Unknown Codex reasoning direction: ${direction}`);
 }
 
+// A new Desktop conversation has no thread marker until its first message.
+function homeComposer(expected) {
+  const visible = (el) => {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
+  };
+  if ([...document.querySelectorAll("[data-above-composer-conversation-id]")]
+    .some((el) => visible(el.parentElement ?? el))) return null;
+  if (document.querySelector('[data-app-action-sidebar-thread-id][data-app-action-sidebar-thread-active="true"], [data-app-action-sidebar-thread-id][aria-current="page"]')) return null;
+  const editors = [...document.querySelectorAll('[data-codex-composer="true"][contenteditable="true"]')].filter(visible);
+  if (editors.length !== 1) return null;
+  const editor = editors[0];
+  if (!editor.closest('[data-composer-input-variant="home"]') || editor.getAttribute("aria-disabled") === "true") return null;
+  const copy = editor.cloneNode(true);
+  copy.querySelectorAll('[contenteditable="false"], .ProseMirror-widget, .ProseMirror-separator').forEach((el) => el.remove());
+  const normalize = (text) => String(text ?? "").trim().replace(/\s+/g, " ");
+  return normalize(copy.textContent) === normalize(expected) ? editor : null;
+}
+
 export class CodexDesktopBridge {
   constructor(config, options = {}) {
     this.host = config.desktopCdpHost || "127.0.0.1";
@@ -104,7 +152,7 @@ export class CodexDesktopBridge {
   }
 
   isConnected() {
-    return this.socket?.readyState === WebSocket.OPEN;
+    return Boolean(this.socket && this.socket.readyState === WebSocket.OPEN);
   }
 
   async health() {
@@ -265,20 +313,20 @@ export class CodexDesktopBridge {
     throw new Error("Codex Desktop did not activate the selected task.");
   }
 
-  async insertComposerText(text) {
+  async insertComposerText(text, { newComposer = false } = {}) {
     if (!String(text || "").trim()) throw new Error("Codex Desktop prompt is empty.");
     await this.dispatchHostMessage({
       type: "codex-micro-insert-composer-text",
       text: String(text)
-    });
+    }, { newComposer });
   }
 
-  async submitComposer(expectedText, { timeoutMs = 1200 } = {}) {
+  async submitComposer(expectedText, { timeoutMs = 1200, newComposer = false } = {}) {
     const expected = String(expectedText || "").trim();
     const deadline = Date.now() + timeoutMs;
     do {
       try {
-        return await this.runKeycap("CODEX");
+        return await this.runKeycap("CODEX", newComposer ? expected : undefined);
       } catch (error) {
         if (!/Codex command is not active in the current view/i.test(String(error?.message || error))) {
           throw error;
@@ -299,14 +347,28 @@ export class CodexDesktopBridge {
       await this.waitForComposerThread(options.threadKey);
     }
     const before = await this.snapshot();
-    await this.insertComposerText(text);
+    const newComposer = options.newComposer === true;
+    if (newComposer && (options.threadKey || before.activeThreadKey || before.working || before.waitingApproval)) {
+      throw new Error("The new Codex composer is no longer active.");
+    }
+    await this.insertComposerText(text, { newComposer });
     const inserted = await this.waitForComposerText(text, 800);
     if (!inserted) {
       throw new Error("Codex Desktop did not confirm prompt insertion; SEND was not pressed.");
     }
-    await this.submitComposer(text);
+    await this.submitComposer(text, { newComposer });
     const deadline = Date.now() + 5000;
     let snapshot = await this.snapshot();
+    if (newComposer) {
+      const pendingId = () => !snapshot.activeThreadKey || String(snapshot.activeThreadKey).startsWith("client-new-thread:");
+      while (pendingId() && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        snapshot = await this.snapshot();
+      }
+      if (pendingId() || before.conversations?.some((item) => item.threadKey === snapshot.activeThreadKey)) {
+        throw new Error("New conversation ID not confirmed after SEND. Check Desktop before retrying.");
+      }
+    }
     while (
       Date.now() < deadline
       && !snapshot.working
@@ -345,6 +407,13 @@ export class CodexDesktopBridge {
     try {
       return Boolean(await this.evaluate(`(() => {
         const expected = ${JSON.stringify(expected)};
+        const composerValue = (element) => {
+          if ('value' in element) return String(element.value ?? '');
+          const clone = element.cloneNode(true);
+          clone.querySelectorAll('[contenteditable="false"], .ProseMirror-widget, .ProseMirror-separator')
+            .forEach((node) => node.remove());
+          return String(clone.textContent ?? '');
+        };
         return [...document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]')]
           .some((element) => {
             const style = getComputedStyle(element);
@@ -352,8 +421,7 @@ export class CodexDesktopBridge {
             if (style.display === 'none' || style.visibility === 'hidden' || rect.width <= 0 || rect.height <= 0) {
               return false;
             }
-            const value = String(element.value ?? element.innerText ?? element.textContent ?? '')
-              .trim().replace(/\\s+/g, ' ');
+            const value = composerValue(element).trim().replace(/\\s+/g, ' ');
             return value.includes(expected);
           });
       })()`));
@@ -366,6 +434,13 @@ export class CodexDesktopBridge {
   async readVisibleComposerText() {
     try {
       return await this.evaluate(`(() => {
+        const composerValue = (element) => {
+          if ('value' in element) return String(element.value ?? '');
+          const clone = element.cloneNode(true);
+          clone.querySelectorAll('[contenteditable="false"], .ProseMirror-widget, .ProseMirror-separator')
+            .forEach((node) => node.remove());
+          return String(clone.textContent ?? '');
+        };
         const visible = (element) => {
           const style = getComputedStyle(element);
           const rect = element.getBoundingClientRect();
@@ -376,8 +451,7 @@ export class CodexDesktopBridge {
           .filter(visible);
         if (composers.length !== 1) return null;
         const element = composers[0];
-        return String(element.value ?? element.innerText ?? element.textContent ?? '')
-          .trim().replace(/\s+/g, ' ');
+        return composerValue(element).trim().replace(/\\s+/g, ' ');
       })()`);
     } catch (error) {
       if (isNavigationRace(error)) return null;
@@ -426,12 +500,18 @@ export class CodexDesktopBridge {
       const pattern = decision === 'approve'
         ? /^(allow|allow once|approve|approve once|zezwól|zezwol|zezwól raz|zezwol raz|zatwierdź|zatwierdz)(?:\\s*(?:enter|return|⏎|↵))?$/i
         : /^(deny|reject|decline|odmów|odmow|odrzuć|odrzuc)(?:\\s*(?:esc|escape))?$/i;
-      const candidates = [...document.querySelectorAll('button, [role="button"]')]
-        .filter(visible)
-        .filter((element) => pattern.test(label(element)));
+      // 26.1218 can also display an unrelated "Odrzuć" control outside the approval.
+      const controls = [...document.querySelectorAll('button, [role="button"]')].filter(visible);
+      const card = (element) => element.closest?.('[data-codex-approval-surface]');
+      const cards = new Set(controls.map(card).filter(Boolean));
+      if (cards.size > 1) return { ok: false, scoped: true, reason: 'approval-card-ambiguous' };
+      const candidates = controls.filter((element) =>
+        (!cards.size || card(element)) && pattern.test(label(element))
+      );
       if (candidates.length !== 1) {
         return {
           ok: false,
+          scoped: cards.size === 1,
           reason: candidates.length === 0 ? 'approval-control-not-found' : 'approval-control-ambiguous',
           candidates: candidates.map(label).slice(0, 8)
         };
@@ -451,6 +531,7 @@ export class CodexDesktopBridge {
       return { ok: true, control: result.control, mechanism: "native-cdp-click" };
     }
 
+    if (result?.scoped) throw new Error("Cannot identify a unique action in the approval card: " + result.reason);
     try {
       await this.runKeycap(decision === "approve" ? "APPR" : "REJ");
       return { ok: true, mechanism: "codex-micro-keycap" };
@@ -1176,15 +1257,28 @@ export class CodexDesktopBridge {
     await this.waitForComposerThread(threadKey);
     await this.enableMicroRuntime();
     const composerText = await this.readVisibleComposerText();
-    if (composerText) await this.submitComposer(composerText);
+    if (composerText) {
+      await this.submitComposer(composerText);
+      const deadline = Date.now() + Math.min(5000, Number(this.requestTimeoutMs || 5000));
+      let lastSnapshot;
+      do {
+        try {
+          lastSnapshot = await this.snapshot();
+          const submitted = !(await this.composerContainsText(composerText));
+          if (submitted) {
+            return { ...lastSnapshot, metadata: { ...lastSnapshot.metadata, submitted: true } };
+          }
+          if (lastSnapshot.working || lastSnapshot.waitingApproval) return lastSnapshot;
+        } catch (error) {
+          if (!isNavigationRace(error)) throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      } while (Date.now() < deadline);
+      throw new Error("Codex Desktop did not confirm that RUN started.");
+    }
     for (let attempt = 0; attempt < 4; attempt += 1) {
       try {
-        const snapshot = await this.snapshot();
-        const submitted = Boolean(composerText)
-          && !(await this.composerContainsText(composerText));
-        return submitted
-          ? { ...snapshot, metadata: { ...snapshot.metadata, submitted: true } }
-          : snapshot;
+        return await this.snapshot();
       } catch (error) {
         if (!isNavigationRace(error) || attempt === 3) throw error;
         await new Promise((resolve) => setTimeout(resolve, 120 * (attempt + 1)));
@@ -1290,7 +1384,7 @@ export class CodexDesktopBridge {
     });
   }
 
-  async dispatchHostMessage(message) {
+  async dispatchHostMessage(message, { newComposer = false } = {}) {
     await this.ensureConnected();
     const result = await this.evaluate(`(async () => {
       const message = ${JSON.stringify(message)};
@@ -1319,7 +1413,7 @@ export class CodexDesktopBridge {
       }
       const webpackCacheKey = '__hermesControlWebpackRuntimeV1';
       const cachedRuntime = globalThis[webpackCacheKey];
-      const webpackRuntimes = typeof cachedRuntime === 'function' && cachedRuntime.c
+      const webpackRuntimes = typeof cachedRuntime === 'function' && cachedRuntime.m && cachedRuntime.c
         ? [cachedRuntime]
         : [];
       if (webpackRuntimes.length === 0) {
@@ -1327,7 +1421,7 @@ export class CodexDesktopBridge {
           try {
             const module = await import(url);
             const runtime = module.__webpack_require__;
-            if (typeof runtime === 'function' && runtime.c) webpackRuntimes.push(runtime);
+            if (typeof runtime === 'function' && runtime.m && runtime.c) webpackRuntimes.push(runtime);
           } catch {}
         }
       }
@@ -1355,6 +1449,68 @@ export class CodexDesktopBridge {
           return { ok: true, handlers: bus.handlers.get(message.type)?.size ?? 0, mechanism: 'webpack-runtime' };
         }
         if (candidates.size > 1) return { ok: false, reason: 'native-event-bus-ambiguous' };
+        if (message.type === 'codex-micro-insert-composer-text') {
+          const runtime = uniqueRuntimes[0];
+          const nativeBridgeModules = Object.entries(runtime.m ?? {}).filter(([, factory]) => {
+            const source = String(factory);
+            return ${JSON.stringify(MICRO_WEBPACK_NATIVE_BRIDGE_MARKERS)}.every((marker) => source.includes(marker));
+          });
+          if (nativeBridgeModules.length !== 1) {
+            return { ok: false, reason: nativeBridgeModules.length > 1
+              ? 'native-micro-bridge-ambiguous'
+              : 'native-micro-bridge-not-found' };
+          }
+          const source = String(nativeBridgeModules[0][1]);
+          const dependencies = [...source.matchAll(new RegExp(${JSON.stringify(MICRO_WEBPACK_DEPENDENCY_PATTERN)}, 'g'))]
+            .map((match) => ({ local: match[1], moduleId: match[3] }));
+          const dependencyByLocal = new Map(dependencies.map((dependency) => [dependency.local, dependency.moduleId]));
+          const insertReferences = ${JSON.stringify([MICRO_WEBPACK_COMPOSER_INSERT_PATTERN, MICRO_WEBPACK_MEMBER_INSERT_PATTERN])}
+            .flatMap((pattern) => [...source.matchAll(new RegExp(pattern, "g"))])
+            .map((match) => ({ local: match[1], exportName: match[2] }));
+          const inserters = insertReferences.map(({ local, exportName }) => {
+            const moduleId = dependencyByLocal.get(local);
+            if (!moduleId) return null;
+            const exported = runtime.c?.[moduleId]?.exports ?? runtime(moduleId);
+            return exported?.[exportName];
+          }).filter((candidate) => typeof candidate === 'function');
+          const uniqueInserters = [...new Set(inserters)];
+          if (uniqueInserters.length !== 1) {
+            return { ok: false, reason: uniqueInserters.length > 1
+              ? 'native-composer-inserter-ambiguous'
+              : 'native-composer-inserter-not-found' };
+          }
+          const visible = (element) => {
+            if (!element) return false;
+            const rect = element.getBoundingClientRect();
+            const style = getComputedStyle(element);
+            return rect.width > 0 && rect.height > 0
+              && style.display !== 'none'
+              && style.visibility !== 'hidden'
+              && !element.disabled
+              && element.getAttribute('aria-disabled') !== 'true';
+          };
+          const marker = [...document.querySelectorAll('[data-above-composer-conversation-id]')]
+            .find((element) => visible(element.parentElement ?? element));
+          const composerRoot = marker?.closest?.(
+            'form[data-thread-find-composer="true"], form[data-composer-placement], form'
+          ) ?? marker?.parentElement;
+          const composers = ${JSON.stringify(newComposer)}
+            ? [(${homeComposer.toString()})("")].filter(Boolean)
+            : [...(composerRoot?.querySelectorAll(
+              'textarea, [contenteditable="true"], [role="textbox"]'
+            ) ?? [])].filter(visible);
+          if (composers.length !== 1) {
+            return { ok: false, reason: composers.length > 1
+              ? 'native-composer-ambiguous'
+              : 'native-composer-not-found' };
+          }
+          composers[0].focus();
+          if (document.activeElement !== composers[0]) {
+            return { ok: false, reason: 'native-composer-focus-failed' };
+          }
+          uniqueInserters[0](String(message.text ?? ''));
+          return { ok: true, handlers: 1, mechanism: 'webpack-native-service-composer' };
+        }
       } else if (uniqueRuntimes.length > 1) {
         return { ok: false, reason: 'webpack-runtime-ambiguous' };
       }
@@ -1364,7 +1520,7 @@ export class CodexDesktopBridge {
     return result;
   }
 
-  async runKeycap(keycapId) {
+  async runKeycap(keycapId, expectedNewText) {
     await this.enableMicroRuntime();
     const result = await this.evaluate(`(async () => {
       const keycapId = ${JSON.stringify(keycapId)};
@@ -1397,6 +1553,46 @@ export class CodexDesktopBridge {
             && source.includes('id:"CODEX"')
             && source.includes('command:"composer.submit"');
         });
+        const nativeBridgeModules = Object.entries(runtime.m).filter(([, factory]) => {
+          const source = String(factory);
+          return ${JSON.stringify(MICRO_WEBPACK_NATIVE_BRIDGE_MARKERS)}.every((marker) => source.includes(marker));
+        });
+        if (layoutModules.length === 0 && nativeBridgeModules.length > 0) {
+          if (nativeBridgeModules.length !== 1) {
+            throw new Error('Codex Micro native service bridge is ambiguous.');
+          }
+          const commandByKeycap = {
+            CODEX: 'composer.submit',
+            NEW: 'newTask'
+          };
+          const command = commandByKeycap[keycapId];
+          if (!command) throw new Error('Codex Micro keycap is unavailable: ' + keycapId + '.');
+          const source = String(nativeBridgeModules[0][1]);
+          const dependencies = [...source.matchAll(new RegExp(${JSON.stringify(MICRO_WEBPACK_DEPENDENCY_PATTERN)}, 'g'))]
+            .map((match) => ({ local: match[1], moduleId: match[3] }));
+          const dependencyByLocal = new Map(dependencies.map((dependency) => [dependency.local, dependency.moduleId]));
+          const runnerReferences = (${nativeRunnerReferences.toString()})(source, ${JSON.stringify(MICRO_WEBPACK_DIRECT_COMMAND_RUNNER_PATTERN)});
+          const runners = runnerReferences.map(({ local, exportName }) => {
+            const moduleId = dependencyByLocal.get(local);
+            if (!moduleId) return null;
+            const exported = runtime.c?.[moduleId]?.exports ?? runtime(moduleId);
+            return exported?.[exportName];
+          }).filter((candidate) => typeof candidate === 'function');
+          const unique = [...new Set(runners)];
+          if (unique.length !== 1) {
+            throw new Error(unique.length > 1
+              ? 'Codex command runner is ambiguous.'
+              : 'Codex command runner is unavailable.');
+          }
+          const expected = ${JSON.stringify(expectedNewText ?? null)};
+          if (expected !== null && (keycapId !== 'CODEX' || !(${homeComposer.toString()})(expected))) {
+            throw new Error('New composer changed before SEND.');
+          }
+          if (!unique[0](command, 'codex_micro_hid')) {
+            throw new Error('This Codex command is not active in the current view.');
+          }
+          return { ok: true, action: 'command', mechanism: 'webpack-native-service-command-runner' };
+        }
         if (layoutModules.length !== 1) {
           throw new Error(layoutModules.length > 1
             ? 'Codex Micro keycap registry is ambiguous.'
@@ -1649,7 +1845,13 @@ export class CodexDesktopBridge {
   async connect() {
     this.disconnect();
     const port = this.resolvePort();
-    const response = await fetch(`http://${this.host}:${port}/json/list`, {
+    if (typeof WebSocket !== "function") {
+      throw new Error("Desktop requires a Node runtime with global WebSocket support.");
+    }
+    const host = this.host === "::1" ? "[::1]" : this.host.toLowerCase();
+    if (!["127.0.0.1", "localhost", "[::1]"].includes(host)) throw new Error("Desktop requires a loopback host.");
+    const response = await fetch("http://" + host + ":" + port + "/json/list", {
+      redirect: "error",
       signal: AbortSignal.timeout(this.requestTimeoutMs)
     });
     if (!response.ok) throw new Error(`Codex Desktop CDP returned HTTP ${response.status}.`);
@@ -1658,7 +1860,13 @@ export class CodexDesktopBridge {
     if (!target?.webSocketDebuggerUrl) {
       throw new Error("Codex Desktop renderer was not found on the configured CDP port.");
     }
-    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    const endpoint = new URL(target.webSocketDebuggerUrl);
+    if (endpoint.protocol !== "ws:" || endpoint.username || endpoint.password
+      || !["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname)
+      || Number(endpoint.port || 80) !== port) {
+      throw new Error("Expected a loopback renderer on the selected CDP port.");
+    }
+    const socket = new WebSocket(endpoint.href);
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("Codex Desktop CDP connection timed out.")), this.requestTimeoutMs);
       socket.addEventListener("open", () => {
@@ -1848,8 +2056,75 @@ export function buildRuntimeOverrideExpression() {
     if (uniqueWebpackRuntimes.length === 1) {
       const runtime = uniqueWebpackRuntimes[0];
       globalThis[webpackCacheKey] = runtime;
+      const entries = Object.entries(runtime.m ?? {});
+      const nativeBridgeModules = entries.filter(([, factory]) => {
+        const source = String(factory);
+        return ${JSON.stringify(MICRO_WEBPACK_NATIVE_BRIDGE_MARKERS)}.every((marker) => source.includes(marker));
+      });
+      if (nativeBridgeModules.length > 1) {
+        return { ready: false, reason: 'micro-webpack-native-service-ambiguous' };
+      }
+      if (nativeBridgeModules.length === 1) {
+        const source = String(nativeBridgeModules[0][1]);
+        const dependencies = [...source.matchAll(new RegExp(${JSON.stringify(MICRO_WEBPACK_DEPENDENCY_PATTERN)}, 'g'))]
+          .map((match) => ({ local: match[1], moduleId: match[3] }));
+        const dependencyByLocal = new Map(dependencies.map((dependency) => [dependency.local, dependency.moduleId]));
+        const exportedModule = (local) => {
+          const moduleId = dependencyByLocal.get(local);
+          if (!moduleId) return null;
+          return runtime.c?.[moduleId]?.exports ?? runtime(moduleId);
+        };
+        const serviceLocals = [...new Set(
+          [...source.matchAll(new RegExp(${JSON.stringify(MICRO_WEBPACK_NATIVE_SERVICE_PATTERN)}, 'g'))]
+            .map((match) => match[1])
+        )];
+        const services = serviceLocals
+          .map((local) => exportedModule(local)?.appServices?.codexMicro)
+          .filter((service) => service
+            && typeof service.subscribeDevice === 'function'
+            && typeof service.subscribeInput === 'function'
+            && typeof service.getState === 'function'
+            && typeof service.ownsPrimaryWindow === 'function');
+        const runnerReferences = (${nativeRunnerReferences.toString()})(source, ${JSON.stringify(MICRO_WEBPACK_DIRECT_COMMAND_RUNNER_PATTERN)});
+        const runners = runnerReferences
+          .map(({ local, exportName }) => exportedModule(local)?.[exportName])
+          .filter((candidate) => typeof candidate === 'function');
+        const uniqueServices = [...new Set(services)];
+        const uniqueRunners = [...new Set(runners)];
+        if (uniqueServices.length !== 1) {
+          return { ready: false, reason: uniqueServices.length > 1
+            ? 'micro-webpack-native-service-ambiguous'
+            : 'micro-webpack-native-service-unavailable' };
+        }
+        if (uniqueRunners.length !== 1) {
+          return { ready: false, reason: uniqueRunners.length > 1
+            ? 'micro-webpack-command-runner-ambiguous'
+            : 'micro-webpack-command-runner-unavailable' };
+        }
+        const service = uniqueServices[0];
+        let deviceState = null;
+        let ownsPrimaryWindow = null;
+        try { deviceState = await service.getState(); } catch {}
+        try { ownsPrimaryWindow = await service.ownsPrimaryWindow(); } catch {}
+        const enabled = clients.map((client) => Boolean(client.checkGate?.(gateName)));
+        const ready = enabled.every(Boolean);
+        const detected = ['detected', 'connected'].includes(deviceState?.status);
+        return {
+          ready,
+          reason: ready ? undefined : 'micro-gate-unavailable',
+          enabled,
+          detected,
+          deviceStatus: deviceState?.status ?? null,
+          ownsPrimaryWindow,
+          nativeEventBus: false,
+          nativeService: true,
+          commandRunner: true,
+          hidHandlers: 0,
+          joystickHandlers: 0,
+          mechanism: 'webpack-native-service'
+        };
+      }
       const findMarkers = () => {
-        const entries = Object.entries(runtime.m ?? {});
         const detection = entries.filter(([, factory]) =>
           String(factory).includes(${JSON.stringify(DETECTION_KEY)})
         );
@@ -2172,7 +2447,10 @@ function buildSnapshotExpression() {
       element.getAttribute('title'),
       element.textContent
     ].filter(Boolean).join(' ').trim().replace(/\\s+/g, ' ').toLowerCase();
-    const approvalLabels = visibleControls.map(controlLabel);
+    const cards = new Set(visibleControls.map(el => el.closest?.('[data-codex-approval-surface]')).filter(Boolean));
+    const approvalLabels = visibleControls.filter(el =>
+      !cards.size || (cards.size === 1 && el.closest?.('[data-codex-approval-surface]'))
+    ).map(controlLabel);
     const hasAllow = approvalLabels.some((label) =>
       /^(allow|allow once|approve|approve once|zezwól|zezwol|zezwól raz|zezwol raz|zatwierdź|zatwierdz)(?:\\s*(?:enter|return|⏎|↵))?$/i.test(label)
     );
@@ -2201,7 +2479,8 @@ function buildSnapshotExpression() {
       waitingApproval,
       reasoning,
       model,
-      approvalDetection: commandApproval ? 'command-registry' : waitingApproval ? 'visible-controls' : undefined,
+      approvalDetection: cards.size === 1 && hasAllow && hasDeny ? 'approval-card'
+        : commandApproval ? 'command-registry' : waitingApproval ? 'visible-controls' : undefined,
       approvalHintAt: commandApproval ? commandState.approvalChangedAt : undefined,
       observedAt: Date.now()
     };

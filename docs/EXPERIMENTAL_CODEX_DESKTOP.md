@@ -51,12 +51,29 @@ automation. Codex CLI is the supported default surface in Hermes Control.
 - Enabling the add-on selects Desktop as the Codex surface for this server
   process. Disable it and restart Hermes Control to return to CLI-first mode.
 
+## Native Micro on newer builds
+
+For the optional Windows add-on, use Node.js 22 or newer with a global WebSocket implementation. Check it with `node -p "typeof WebSocket"`. The expected result is `function`.
+
+The public bridge now recognizes native Micro service calls introduced after the older event-bus builds. Tests cover two dispatcher shapes observed on 26.1209 and 26.1218, including a wrapped keyboard command and direct text insertion. A connected debugging socket alone does not establish that keyboard input works.
+
+The 26.1218.6710.0 review used the installed web assets and a controlled renderer. It did not certify an authenticated Desktop installation. Before relying on any build, use a disposable, non-sensitive chat and check all of the following.
+
+1. Start the app using the instructions below. Keep the debugging interface on loopback. Never share the discovery result or forward this port to the phone.
+2. In the authenticated deck, wait for the connection indicator. The Desktop surface in the runtimes response should show a ready Micro service. A physical keyboard need not be detected.
+3. Select the disposable chat. Send a unique word and check the actual reply in that chat. Check RUN with a prepared draft and STOP with a harmless long response.
+4. Use NEW, then TASK, and verify that each first message creates a separate chat. A different active thread, multiple editors or a pre-existing draft must block the new submission.
+5. Check decisions only on a harmless test request. If more than one approval card is visible, resolve the ambiguity in the app first.
+
+If any check fails, disable the experimental flag and restart only Hermes Control. Do not retry an uncertain send before checking the conversation, since it may already exist.
+
+
 ## Requirements
 
 - Windows;
 - Codex Desktop installed and authenticated by the user;
 - a user-managed Codex Desktop instance exposing CDP on loopback;
-- Node.js 20 or newer;
+- Node.js 22 or newer with global WebSocket support;
 - a strong `CONTROL_AUTH_TOKEN` and the same trusted-network protections as the
   CLI-first server.
 

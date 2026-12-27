@@ -18,6 +18,10 @@ This file intentionally records only what the repository can establish.
 Unsupported or unverified runtime capabilities must be displayed as unavailable,
 not simulated by the UI.
 
+## Native Desktop compatibility
+
+The experimental Windows adapter adds controlled coverage for the native Micro service on 26.1209 and 26.1218. Use Node.js 22 or later for this optional path. Repeat the signed-in smoke checks in the Desktop guide before using a new release.
+
 ## Hermes upstream notes
 
 Hermes WebUI is installed separately and is not vendored here. The upstream

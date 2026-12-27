@@ -257,3 +257,38 @@ test("turn_aborted cancels the observed turn and late tool output cannot reactiv
   assert.equal(snapshot.working, true);
   assert.equal(snapshot.terminalStatus, undefined);
 });
+
+
+test("26.1218 detects unquoted permission keys for a background thread and clears only a matching output", (t) => {
+  const {codexHome, filePath} = fixture();
+  t.after(() => fs.rmSync(codexHome, {recursive:true,force:true}));
+  writeEvent(filePath, {type:"response_item",payload:{
+    type:"custom_tool_call", name:"exec", call_id:"clock",
+    input:'// @exec: {"yield_time_ms": 120000}\ntext(await tools.exec_command({cmd:"Get-Date -Format o",sandbox_permissions:"require_escalated",justification:"Allow lab clock check?"}))'
+  }});
+  const observer = new CodexSessionObserver({codexHome});
+  const read = () => { observer.lastApprovalScanAt=0; return observer.snapshot().pendingApprovals.map(x=>x.callId); };
+  assert.deepEqual(read(), ["clock"]);
+  for (const id of ["other", "clock"]) {
+    writeEvent(filePath, {type:"response_item",payload:{type:"custom_tool_call_output",call_id:id,output:"done"}});
+    assert.deepEqual(read(),id==="clock"?[]:["clock"]);
+  }
+  assert.equal(observer.snapshot().waitingApproval,false);
+});
+
+test("26.1218 accepts mixed quoting and ignores permission examples inside commands and comments", () => {
+  for (const [input,expected] of [
+    ["await tools.exec_command({justification:'clock', 'sandbox_permissions': 'require_escalated'})",true],
+    ['await tools.exec_command({cmd:"date","justification":"clock",sandbox_permissions:"require_escalated",})',true],
+    ["await tools.exec_command({sandbox_permissions:'use_default',justification:'clock'})",false],
+    ["await tools.exec_command({sandbox_permissions:'require_escalated'})",false],
+    ["await tools.exec_command({cmd:'foo',not_sandbox_permissions:'require_escalated',justification:'clock'})",false],
+    ['await tools.exec_command({cmd:"print({sandbox_permissions:\'require_escalated\',justification:\'clock\'})"})',false],
+    ['// tools.exec_command({sandbox_permissions:"require_escalated",justification:"demo"})',false],
+    ['await tools.exec_command({cmd:"date" /*, sandbox_permissions:"require_escalated",justification:"demo"*/})',false]
+  ]) {
+    const observer = new CodexSessionObserver();
+    observer.ingestLine(JSON.stringify({type:"response_item",payload:{type:"custom_tool_call",name:"exec",call_id:"t",input}}));
+    assert.equal(observer.snapshotValue.waitingApproval,expected,input);
+  }
+});
